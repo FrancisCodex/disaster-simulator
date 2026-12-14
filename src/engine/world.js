@@ -1532,6 +1532,16 @@ export class World {
       items.push({ x, z, y, sx: 7, sz: 6, sy: 4.5, c: p.failed ? 0xb24a3a : 0x3f6e9a })
       items.push({ x: x + 2, z, y: y + 4.5, sx: 1.2, sz: 1.2, sy: 3, c: 0x6d7880 })
     }
+    if (city.staging) {
+      // the staging point: a painted pad on the street, a mast and an orange flag
+      const { i, j } = city.staging
+      const x = cellToWorld(i)
+      const z = cellToWorld(j)
+      const y = city.z[idx(i, j)]
+      items.push({ x, z, y: y + 0.3, sx: 7, sz: 7, sy: 0.06, c: 0xf59e0b })
+      items.push({ x: x + 3.4, z: z + 3.4, y, sx: 0.35, sz: 0.35, sy: 8, c: 0xd9d9d9 })
+      items.push({ x: x + 2.2, z: z + 3.4, y: y + 6.4, sx: 2.4, sz: 0.1, sy: 1.5, c: 0xf97316 })
+    }
     for (const b of city.buildings) {
       if (b.removed || !b.elevated) continue
       items.push({ x: b.cx, z: b.cz, y: b.base, sx: b.fw + 1.2, sz: b.fd + 1.2, sy: b.elevated, c: 0x9b978c })

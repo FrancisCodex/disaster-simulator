@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { TOOLS, BUILDING_TOOLS } from '../engine/game.js'
-import { UPGRADES, CONSTRUCTION, LEVEE_HEIGHTS } from '../engine/config.js'
+import { UPGRADES, CONSTRUCTION, LEVEE_HEIGHTS, upgradeFor } from '../engine/config.js'
 import { PLAN_ACTIONS, PLAN_TRIGGERS } from '../engine/evacPlan.js'
 import { Row, BuildingPanel, Section, Sheet } from './common.jsx'
 import { useIsMobile } from './useIsMobile.js'
@@ -11,7 +11,7 @@ import { TyphoonForecast } from './TyphoonScenario.jsx'
 import RiskMapPanel from './RiskMapPanel.jsx'
 
 // tool groups shown for each scenario: the other disaster's tools are hidden
-const GROUPS = { typhoon: ['General', 'Build', 'Flood', 'Coast', 'Wind'], quake: ['General', 'Build', 'Quake'] }
+const GROUPS = { typhoon: ['General', 'Build', 'Flood', 'Coast', 'Wind'], quake: ['General', 'Build', 'Quake', 'Response'] }
 
 /** The tools of a group this city and disaster can use (coast tools only on the coast). */
 const toolsOf = (s, g) => TOOLS.filter((t) => t.group === g && !(t.coastal && !s.coastal) && !(t.disaster && t.disaster !== s.settings.disaster))
@@ -38,8 +38,8 @@ function Legend() {
 const incoming = (s) => (s.settings.disaster === 'quake' ? `M${s.level.M.toFixed(1)} earthquake${s.level.title ? ` · ${s.level.title}` : ''}` : `${s.level.title} · ${Math.round(s.level.forecast.peakKmh10)} km/h at the city`)
 
 /** Upgrades for this scenario only (coastal ones on the coast). */
-const upgradesFor = (disaster, coastal = true) => Object.entries(UPGRADES).filter(([, U]) => U.disaster === disaster && (coastal || !U.coastal))
-const UPGRADE_GROUPS = { People: '📣 Warning & evacuation', Water: '💧 Water', Wind: '💨 Wind & power', Land: '🏘️ Land use' }
+const upgradesFor = (disaster, coastal = true) => Object.entries(UPGRADES).filter(([, U]) => upgradeFor(U, disaster) && (coastal || !U.coastal))
+const UPGRADE_GROUPS = { People: '📣 Warning & evacuation', Water: '💧 Water', Wind: '💨 Wind & power', Land: '🏘️ Land use', Response: '🚒 Response units' }
 
 function Overview({ s }) {
   const p = s.prep

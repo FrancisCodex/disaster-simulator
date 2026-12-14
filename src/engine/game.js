@@ -17,6 +17,7 @@ import {
   roofKind,
   COSTS,
   UPGRADES,
+  responsePrep,
   SPEEDS,
   LEVEE_HEIGHT,
   POND_DEPTH,
@@ -40,7 +41,7 @@ import { hazardForecast, CG_SHARE } from './stormHazards.js'
 import { StormRun } from './stormRun.js'
 import { ShadowRuns } from './stormShadow.js'
 import { typhoonReport, PEOPLE_UPGRADES } from './stormReport.js'
-import { QuakeSim, demand, mediansFor, damageProbs, collapseProb, cellOfBuilding, soilName, rockPgaAt, withGeometry, quakeAzimuth, shapeOf, dsFromD, compass, groundPeriod, buildingPeriod, resonance, softStoreyOf } from './quakeSim.js'
+import { QuakeSim, demand, mediansFor, damageProbs, collapseProb, cellOfBuilding, soilName, rockPgaAt, withGeometry, quakeAzimuth, shapeOf, dsFromD, compass, groundPeriod, buildingPeriod, resonance, softStoreyOf, STAGING_SAVES } from './quakeSim.js'
 import { siteDistances } from './quakePhysics.js'
 
 /**
@@ -139,6 +140,7 @@ export const TOOLS = [
   { key: 'isolate', name: 'Base isolation', group: 'Quake', icon: '🛞', desc: 'Put the building on seismic isolators. Very effective, very expensive.' },
   { key: 'softstorey', name: 'Brace soft storey', group: 'Quake', icon: '🏗️', desc: 'Add steel frames or shear walls to an open shopfront ground floor (the LA / San Francisco soft-storey retrofit). Cheap: only the ground floor is worked on.' },
   { key: 'anchor', name: 'Anchor facade', group: 'Quake', icon: '🧷', desc: 'Tie back brick facades and parapets, film the glass. Stops most of the falling masonry and glass that kills people in the street (Christchurch 2011).' },
+  { key: 'staging', name: 'Staging point', group: 'Response', icon: '🚩', desc: `A place on a street where crews from neighbouring towns report after a disaster, agreed and signposted beforehand: they arrive about ${STAGING_SAVES * 60} minutes sooner and set out from there instead of the district's edge. Put it on a wide street that stays open, near where help will be needed. One per city: placing it again moves it.`, size: [1, 1], disaster: 'quake' },
 ]
 
 export const BUILDING_TOOLS = ['retrofit', 'isolate', 'elevate', 'softstorey', 'anchor', 'straps', 'fixings', 'shutters', 'rod']
@@ -160,6 +162,11 @@ const SPEND_GROUP = {
   apartment: 'demolish',
   quakeWarning: 'warning',
   gasShutoff: 'gas',
+  extraEngines: 'response',
+  usarTeam: 'response',
+  waterTanks: 'response',
+  extraCrews: 'response',
+  staging: 'response',
 }
 // fraction of a building's value lost in each damage state (slight … complete), after HAZUS
 const LOSS_RATIO = [0.02, 0.1, 0.5, 1]
@@ -571,6 +578,8 @@ export class Game {
         return COSTS.mangroveCell
       case 'rivergate':
         return COSTS.riverGate
+      case 'staging':
+        return this.city.staging ? 0 : COSTS.staging
       case 'pump':
         return COSTS.pump
       case 'bigpump':
@@ -681,7 +690,7 @@ export class Game {
         hl = { x: b.x, y: b.y, w: b.w, d: b.d, h: b.height + b.elevated + 1, base: b.base, color: tool === 'inspect' ? 0x93c5fd : reason ? 0xef4444 : tool === 'demolish' ? 0xf97316 : 0x4ade80 }
       } else if (tool === 'demolish') {
         const k = idx(p.i, p.j)
-        if (city.levee[k] > 0 || city.mangrove?.[k] || city.riverGate?.cells.includes(k) || city.pumps.some((q) => q.i === p.i && q.j === p.j)) hl = { x: p.i, y: p.j, w: 1, d: 1, h: 5, color: 0xf97316 }
+        if (city.levee[k] > 0 || city.mangrove?.[k] || city.riverGate?.cells.includes(k) || city.pumps.some((q) => q.i === p.i && q.j === p.j) || (city.staging?.i === p.i && city.staging?.j === p.j)) hl = { x: p.i, y: p.j, w: 1, d: 1, h: 5, color: 0xf97316 }
       }
     } else {
       const fp = this.footprint(tool, p.i, p.j)
@@ -689,6 +698,7 @@ export class Game {
       if (PAINT_TOOLS.includes(tool)) why = this.paintCheck(tool, p.i, p.j)
       else if (tool === 'pump' || tool === 'bigpump') why = this.areaFree(fp.x, fp.y, 1, 1, { allowRoad: true }) ? null : 'Blocked — needs empty land or a road'
       else if (tool === 'rivergate') why = this.gateCheck(p.i, p.j)
+      else if (tool === 'staging') why = this.stagingCheck(p.i, p.j)
       else why = this.areaFree(fp.x, fp.y, fp.w, fp.d) ? null : 'Blocked — needs empty land'
       cost = this.toolCost(tool, null, fp)
       reason = why
@@ -739,6 +749,16 @@ export class Game {
       city.pumps.push({ i: fp.x, j: fp.y, rate })
       this.world.rebuildStatic()
       this.notify(`Pump station built (${rate} m³/s)${this.upgrades.pumpGenerators ? ', with a backup generator' : ''}.`, 'good')
+      return
+    }
+    if (tool === 'staging') {
+      const why = this.stagingCheck(p.i, p.j)
+      if (why) return this.notify(why, 'bad')
+      const moved = !!city.staging
+      if (!moved && !this.pay(COSTS.staging, 'staging')) return
+      city.staging = { i: p.i, j: p.j }
+      this.world.rebuildStatic()
+      this.notify(moved ? 'Staging point moved.' : 'Staging point set up: crews from outside will report here.', 'good')
       return
     }
     if (tool === 'rivergate') {
@@ -831,6 +851,12 @@ export class Game {
         this.emit()
         return
       }
+      if (city.staging?.i === p.i && city.staging?.j === p.j) {
+        city.staging = null
+        this.world.rebuildStatic()
+        this.emit()
+        return
+      }
       const pi = city.pumps.findIndex((q) => q.i === p.i && q.j === p.j)
       if (pi >= 0) {
         city.pumps.splice(pi, 1)
@@ -915,6 +941,14 @@ export class Game {
     if (city.cellType[k] !== CELL_RIVER || city.sea[k]) return 'Click on the river, near its mouth'
     if (city.coast.shoreMean - j > 25) return 'Too far upstream: put it within 250 m of the mouth'
     if (this.gateCells(j).some((q) => city.bridge[q])) return 'There is a bridge here'
+    return null
+  }
+
+  /** Why a staging point can't go at cell (i, j), or null: it needs a street (not a bridge). */
+  stagingCheck(i, j) {
+    const k = idx(i, j)
+    if (this.city.cellType[k] !== CELL_ROAD) return 'Put it on a street'
+    if (this.city.bridge?.[k]) return 'Not on a bridge'
     return null
   }
 
@@ -1373,7 +1407,7 @@ export class Game {
         this.world.subsurface.build(city)
         this.world.subsurface.setQuake(this.world.subsurface.quake)
       }
-      this.quake = new QuakeSim(city, this.level, { warning: this.upgrades.quakeWarning, gasShutoff: this.upgrades.gasShutoff, startHour: settings.startHour, rng: this.rng, seed: settings.seed })
+      this.quake = new QuakeSim(city, this.level, { warning: this.upgrades.quakeWarning, gasShutoff: this.upgrades.gasShutoff, startHour: settings.startHour, rng: this.rng, seed: settings.seed, response: responsePrep(this.upgrades, city) })
       // the same earthquake, run unseen on the city as it was generated: the "without preparations" in the results
       this.shadow = null
       if (this.baselineCity) {
@@ -2304,6 +2338,14 @@ export class Game {
       const r = row('gas', 'Gas shut-off valves')
       r.count = 1
       r.lives = c.fire * (1 / 0.4 - 1)
+    }
+    if (['extraEngines', 'usarTeam', 'waterTanks', 'extraCrews'].some((k) => this.upgrades[k]) || this.city.staging) {
+      // what the response did better than the shadow's: fewer died trapped, of untreated injuries or in fires
+      // (fewer collapses and fires also lower these; the split below shares the difference out)
+      const Sc = this.shadow.deathsByCause
+      const r = row('response', 'Response units & staging')
+      r.count = 1
+      r.lives = Math.max(0, Sc.trapped - c.trapped + (Sc.injuries - c.injuries) + (Sc.fire - c.fire) - (rows.gas?.lives ?? 0))
     }
     for (const [k, v] of Object.entries(this.prepSnapshot.spentBy || {})) if (rows[SPEND_GROUP[k]]) rows[SPEND_GROUP[k]].spent += v
     const list = Object.values(rows).filter((r) => r.count > 0)

@@ -71,6 +71,10 @@ export const FLEET = {
   metropolis: { stationMax: 3, squads: 1, govAmbulances: 4 },
   megacity: { stationMax: 3, squads: 2, govAmbulances: 6 },
 }
+/** How much faster a squad trained and equipped for collapsed buildings (USAR, medium team) digs people out (verify). */
+export const USAR_RATE = 2
+/** The buildings whose road access the report follows: where units are based, where people are taken. */
+const FACILITIES = new Set(['fire', 'hospital', 'shelter'])
 /** Hospital beds for each ambulance a hospital runs (at least one). */
 export const BEDS_PER_AMBULANCE = 25
 
@@ -85,8 +89,11 @@ const stationArea = (b) => b.area ?? b.w * b.d * 100 * (b.floors ?? 1)
  * by hospital beds, the government's ambulances at the city hall, and a
  * road-clearing crew at every station.
  * types: the vehicle types the run uses (a typhoon has no rescue trucks or ambulances of its own).
+ * extra: what the player added before the disaster (the Response upgrades):
+ *   engines, crews: more of each at every station (above the city's own limit);
+ *   usar: the rescue squads are trained for collapses, and a city without one gets one at its main station.
  */
-export function fleetFor(city, types = ['engine', 'squad', 'ambulance', 'crew']) {
+export function fleetFor(city, types = ['engine', 'squad', 'ambulance', 'crew'], extra = {}) {
   const F = FLEET[city.type] ?? FLEET.metropolis
   const live = city.buildings.filter((b) => !b.removed)
   const stations = live.filter((b) => b.type === 'fire').sort((a, b) => stationArea(b) - stationArea(a))
@@ -95,9 +102,10 @@ export function fleetFor(city, types = ['engine', 'squad', 'ambulance', 'crew'])
     const a = stationArea(b)
     let n = Math.min(F.stationMax, 1 + (a >= 600 ? 1 : 0) + (a >= 1200 ? 1 : 0))
     if (q === 0) n = Math.max(n, Math.min(2, F.stationMax))
+    n += extra.engines ?? 0
     if (types.includes('engine')) for (let k = 0; k < n; k++) out.push([b, 'engine'])
-    if (types.includes('squad') && q < F.squads) out.push([b, 'squad'])
-    if (types.includes('crew')) out.push([b, 'crew'])
+    if (types.includes('squad') && (q < F.squads || (q === 0 && extra.usar))) out.push([b, 'squad'])
+    if (types.includes('crew')) for (let k = 0; k < 1 + (extra.crews ?? 0); k++) out.push([b, 'crew'])
   })
   if (types.includes('ambulance')) {
     for (const b of live) if (b.type === 'hospital') for (let k = 0; k < Math.max(1, Math.round((b.beds ?? 0) / BEDS_PER_AMBULANCE)); k++) out.push([b, 'ambulance'])
@@ -140,7 +148,7 @@ export class Operations {
    *   canOperate(t) → bool      whether crews go out at all (not in a typhoon's worst winds)
    *   canOperate(t) → bool      whether crews can drive at all (not in a typhoon's worst winds)
    */
-  constructor(city, roads, { depth = null, hooks = {} } = {}) {
+  constructor(city, roads, { depth = null, hooks = {}, staging = -1 } = {}) {
     this.city = city
     this.roads = roads
     this.router = new Router(city, roads, { depth })
@@ -157,6 +165,11 @@ export class Operations {
     this.sections = [] // { id, key, cells: number[], done: hours worked on the cell being opened, b }
     this.roadVersion = -1
     this.stats.cleared = 0
+    // a staging point the city set up beforehand: crews from outside report there, not at the district's edge
+    this.staging = staging
+    // facilities cut off: no open way to their doors, or none from outside the district
+    this.cut = new Map() // building id → { b, since, total, first, why }
+    this.cutKey = ''
   }
 
   /** A unit of `type` based at building `home` (a station or hospital; null for crews from outside, at the edge). */
@@ -255,7 +268,47 @@ export class Operations {
     this.version = this.roads.version
     for (const u of this.units) this.advance(u, t, rerouted)
     this.time = t
+    this.watchAccess(t)
     if (ok) this.dispatch(t)
+  }
+
+  /**
+   * Follow the stations, hospitals and shelters that are cut off: no open
+   * street at their doors, or none that links them to the roads into the
+   * district. Worked out again when the streets change (and, in a flood, when
+   * the router refreshes the water).
+   */
+  watchAccess(t) {
+    const R = this.router
+    const key = `${this.roads.version}:${R.stamp}`
+    if (key === this.cutKey) return
+    this.cutKey = key
+    const f = R.fieldFromEdges('road')
+    for (const b of this.city.buildings) {
+      if (b.removed || !FACILITIES.has(b.type)) continue
+      const doors = R.doorCells('road', b)
+      // 'doors': every street at its doors is closed or under water; 'outside': open there, but in a pocket the roads into the district don't reach
+      const why = !doors.length ? 'doors' : R.toBuilding(f, b).time < Infinity ? null : 'outside'
+      let c = this.cut.get(b.id)
+      if (why) {
+        if (!c) this.cut.set(b.id, (c = { b, since: null, total: 0, first: t, why }))
+        if (c.since == null) {
+          c.since = t
+          c.why = why
+        }
+      } else if (c && c.since != null) {
+        c.total += t - c.since
+        c.since = null
+      }
+    }
+  }
+
+  /** The facilities that were cut off, longest first: { b, hours, first, still, why }. */
+  cutOff(t = this.time) {
+    return [...this.cut.values()]
+      .map((c) => ({ b: c.b, hours: (c.total + (c.since != null ? t - c.since : 0)) / 3600, first: c.first, still: c.since != null, why: c.why }))
+      .filter((c) => c.hours > 0)
+      .sort((a, b) => b.hours - a.hours)
   }
 
   // ------------------------------------------------------------------ moving
@@ -279,7 +332,8 @@ export class Operations {
     const R = this.router
     let c = u.cell
     if (u.state !== 'outside' && c < 0) return null
-    if (u.state === 'outside') {
+    if (u.state === 'outside' && this.staged(f)) c = this.staging
+    else if (u.state === 'outside') {
       let best = Infinity
       c = -1
       for (const e of R.openEdges(f.mode === 'crew' ? 'road' : f.mode))
@@ -303,6 +357,7 @@ export class Operations {
   eta(u, f) {
     const R = this.router
     const turnout = u.state === 'idle' && !u.aid && u.cell === this.homeCell(u) ? TURNOUT[u.type] : 0
+    if (u.state === 'outside' && this.staged(f)) return f.time[this.staging] + turnout + (f.walk ?? 0)
     if (u.state === 'outside') {
       let best = Infinity
       for (const e of R.openEdges(f.mode === 'crew' ? 'road' : f.mode)) best = Math.min(best, f.time[e])
@@ -312,6 +367,12 @@ export class Operations {
     let T = c >= 0 ? f.time[c] : Infinity
     if (!(T < Infinity) && u.home && u.state === 'idle') T = R.toBuilding(f, u.home).time
     return T + turnout + (f.walk ?? 0)
+  }
+
+  /** Do crews from outside leave from the staging point for field f? (it is set, open, and f reaches it) */
+  staged(f) {
+    const k = this.staging
+    return k >= 0 && !this.roads.closed[k] && f.time[k] < Infinity
   }
 
   homeCell(u) {
@@ -716,6 +777,9 @@ export class Operations {
     let open = 0
     for (const inc of this.incidents.values()) if (inc.first == null) open++
     for (const inc of this.incidents.values()) if (inc.first == null && inc.kind === 'road') open--
-    return { dispatched: this.stats.dispatched, reached: r.length, median: pct(0.5), p90: pct(0.9), worst: r.length ? r[r.length - 1] : null, neverReached: this.stats.unreached + open, lost: this.stats.lost, aid: this.stats.aid, cleared: this.stats.cleared }
+    const cut = this.cutOff().map((c) => ({ id: c.b.id, type: c.b.type, hours: c.hours, first: c.first, still: c.still, why: c.why }))
+    const units = {}
+    for (const u of this.units) if (!u.aid) units[u.type] = (units[u.type] ?? 0) + 1
+    return { dispatched: this.stats.dispatched, reached: r.length, median: pct(0.5), p90: pct(0.9), worst: r.length ? r[r.length - 1] : null, neverReached: this.stats.unreached + open, lost: this.stats.lost, aid: this.stats.aid, cleared: this.stats.cleared, cut, units }
   }
 }

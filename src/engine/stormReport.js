@@ -48,6 +48,9 @@ export const TY_PILLAR = {
   treeCare: 'wind',
   poles: 'power',
   pumpGenerators: 'power',
+  extraEngines: 'response',
+  extraBoats: 'response',
+  extraCrews: 'response',
 }
 // the upgrades the plan-only run keeps: they change how people are warned and move, not the city
 export const PEOPLE_UPGRADES = ['floodWarning', 'surgeWarning', 'drills']
@@ -58,6 +61,7 @@ const PILLARS = [
   { key: 'coast', label: 'Coastal defences' },
   { key: 'wind', label: 'Wind-proofing' },
   { key: 'power', label: 'Power lines & generators' },
+  { key: 'response', label: 'Response units' },
   { key: 'other', label: 'Other building work' },
 ]
 // deaths by the hazard behind them (FloodImpact.deathsByCause)
@@ -331,6 +335,7 @@ function compareOf(ctx, deadOf) {
     } else {
       if (!r.spent) continue
       if (P.key === 'power') r.note = `power at worst ${pct(R.power.min)} (unprepared ${pct(A.power.min)})`
+      if (P.key === 'response') r.note = `${approx(R.rescued)} taken out by boat (unprepared ${approx(A.rescued)})`
     }
     if (r.loss != null && r.spent > 0) r.bcr = Math.max(0, r.loss) / r.spent
     rows.push(r)

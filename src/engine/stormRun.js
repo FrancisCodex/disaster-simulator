@@ -72,6 +72,8 @@ const WRECK_DEBRIS = { wood_old: 0.15, wood_mod: 0.2, urm: 0.9, rc_low: 1, rc_mo
 // ---- the response (see operations.js); first estimates, tuned in docs/operations-update-plan.md §3.5
 /** Flood-rescue boats each fire station keeps in a typhoon (its engines come from FLEET). */
 const STATION_BOATS = 2
+/** Boats a station gets for each level of the "More rescue boats" upgrade. */
+export const EXTRA_BOATS = 2
 /** Crews don't go out while the 10-minute wind over the city is above this (km/h) (verify). */
 const STAND_DOWN_KMH = 80
 /** Chance an hour that one engine crew puts out the fire it is fighting (heavy rain helps on its own). */
@@ -444,11 +446,12 @@ export class StormRun {
         canOperate: () => (this.typhoon.now?.kmh10 ?? 0) <= STAND_DOWN_KMH,
       },
     }))
-    // the stations' engines (FLEET), and their flood-rescue boats
-    for (const [b, type] of fleetFor(this.city, ['engine', 'crew'])) ops.addUnit(type, b)
+    // the stations' engines (FLEET), and their flood-rescue boats; more of each if the city bought them
+    const U = this.U
+    for (const [b, type] of fleetFor(this.city, ['engine', 'crew'], { engines: U.extraEngines || 0, crews: U.extraCrews ? 1 : 0 })) ops.addUnit(type, b)
     for (const b of this.city.buildings) {
       if (b.type !== 'fire' || b.removed) continue
-      for (let q = 0; q < STATION_BOATS; q++) ops.addUnit('boat', b)
+      for (let q = 0; q < STATION_BOATS + EXTRA_BOATS * (U.extraBoats || 0); q++) ops.addUnit('boat', b)
     }
     this.standDown = false
   }
@@ -650,6 +653,7 @@ export class StormRun {
       startH: ty.startH,
       poles: this.U.poles || 0,
       resettled: city.resettled || 0,
+      response: this.ops ? this.ops.summary() : null,
     }
   }
 }

@@ -10,7 +10,7 @@ import { occupancyAt, idx } from './cityGen.js'
 import { GroundFailure } from './groundFailure.js'
 import { FireSim } from './fireSim.js'
 import { RoadState } from './roadState.js'
-import { Operations, priority, aidDelay, fleetFor } from './operations.js'
+import { Operations, priority, aidDelay, fleetFor, USAR_RATE } from './operations.js'
 import { normCdf, clamp } from './math.js'
 import { sourceParams, faultGeometry, siteDistances, rockPga, siteFactor, gmpeFor, MECHANISMS, SOIL_VS30 } from './quakePhysics.js'
 
@@ -20,6 +20,10 @@ const km = (m) => m / 1000
 // ---- the response (see operations.js); first estimates, tuned in docs/operations-update-plan.md §3.5
 /** People an hour a rescue squad gets out of a collapsed building, or of a damaged one still standing (verify). */
 const SQUAD_RATE = { collapsed: 2.5, damaged: 5 }
+/** The share of the water lost with broken mains that emergency tanks and cisterns (Tokyo, San Francisco) make up (verify). */
+const WATER_TANKS = 0.7
+/** Hours a staging point saves crews from outside: they report there, instead of finding the city's command first (verify). */
+export const STAGING_SAVES = 0.5
 /** An engine crew helping at a collapse works at this share of a squad's rate. */
 const ENGINE_RESCUE = 0.5
 /** Chance an hour that one engine crew puts out the fire it is fighting (with full water pressure). */
@@ -225,14 +229,20 @@ export const compass = (az) => DIRS[(Math.round(((Math.atan2(Math.cos(az), -Math
 export const quakeAzimuth = (ev, randomAz) => (ev.bearing == null ? randomAz : Math.atan2(-Math.cos((ev.bearing * Math.PI) / 180), Math.sin((ev.bearing * Math.PI) / 180)))
 
 export class QuakeSim {
-  /** seed: the run's seed (only the street closures draw from it, so the main random stream is untouched). */
-  constructor(city, level, { warning = false, gasShutoff = false, startHour = 8, rng, seed = 0 }) {
+  /**
+   * seed: the run's seed (only the street closures draw from it, so the main random stream is untouched).
+   * response: what the player prepared for the response (the Response upgrades): { engines, crews: more
+   * per station; usar: squads trained for collapses; tanks: emergency water for firefighting; staging:
+   * the cell of a staging point for crews from outside, or -1 }.
+   */
+  constructor(city, level, { warning = false, gasShutoff = false, startHour = 8, rng, seed = 0, response = {} }) {
     this.city = city
     this.roads = new RoadState(city, (seed ^ 0x68e31da4) >>> 0) // streets closed by rubble, landslides and bridges
     this.level = level
     this.rng = rng
     this.warning = warning
     this.gasShutoff = gasShutoff
+    this.response = response
     this.time = 0
     this.mainTime = 25
     this.mainDone = false
@@ -281,6 +291,8 @@ export class QuakeSim {
     this.atHospital = 0 // brought in, waiting for a bed
     this.treated = 0
     this.rescued = 0
+    this.crewRescued = 0 // of them, dug out by the response's squads and engine crews
+    this.carried = 0 // critically injured taken to hospital by ambulance
     this.bedsUsed = 0
     this.deathsByCause = { collapse: 0, damage: 0, trapped: 0, injuries: 0, fire: 0 }
     this.deathsByClass = {}
@@ -310,9 +322,12 @@ export class QuakeSim {
       )
       this.mainPga = r.pga
       this.setupOps()
-      if (r.pga > 0.4) {
-        this.waterOk = 0.5
-        this.log('Water mains ruptured — fire-fighting pressure reduced by half.', 'warn')
+      // broken water mains: pressure falls off from 0.2 g to half at 0.4 g and above; tanks and cisterns make up most of it
+      const lost = 0.5 * clamp((r.pga - 0.2) / 0.2, 0, 1)
+      if (lost >= 0.05) {
+        this.waterOk = 1 - lost * (this.response.tanks ? 1 - WATER_TANKS : 1)
+        const pct = Math.round(lost * 100)
+        this.log(this.response.tanks ? `Water mains broken — engines are drawing on the emergency water tanks (${Math.round(this.waterOk * 100)}% of normal).` : lost >= 0.5 ? 'Water mains ruptured — fire-fighting pressure reduced by half.' : `Water mains broken in places — fire-fighting pressure down ${pct}%.`, 'warn')
       }
       this.reportShock(r)
       this.reportGround(r.ground)
@@ -828,7 +843,11 @@ export class QuakeSim {
         if (ops) {
           const c = ops.crews(`rescue:${id}`)
           const crews = (c.squad ?? 0) + ENGINE_RESCUE * (c.engine ?? 0)
-          if (crews > 0) res = Math.min(s.trapped, res + crews * (s.collapsed ? SQUAD_RATE.collapsed : SQUAD_RATE.damaged) * dtH)
+          if (crews > 0) {
+            const byCrews = Math.min(s.trapped - res, crews * (s.collapsed ? SQUAD_RATE.collapsed : SQUAD_RATE.damaged) * dtH)
+            res += byCrews
+            this.crewRescued += byCrews
+          }
         }
         s.trapped -= res
         this.rescued += res
@@ -938,7 +957,9 @@ export class QuakeSim {
    */
   setupOps() {
     const { city } = this
+    const R = this.response
     const ops = (this.ops = new Operations(city, this.roads, {
+      staging: R.staging ?? -1,
       hooks: {
         board: (kind, b, max) => {
           const s = this.st.get(b.id)
@@ -947,6 +968,7 @@ export class QuakeSim {
           return n
         },
         land: (kind, n, dest, from) => {
+          if (dest) this.carried += n
           if (dest) this.atHospital += n
           else if (from) this.st.get(from.id).waitCrit += n
         },
@@ -956,9 +978,9 @@ export class QuakeSim {
     let lost = 0
     // the city's fleet, by the stations, hospitals and EMS it keeps (FLEET)
     const byBase = new Map()
-    for (const [b, type] of fleetFor(city)) {
+    for (const [b, type] of fleetFor(city, undefined, R)) {
       if (!byBase.has(b)) byBase.set(b, [])
-      byBase.get(b).push(ops.addUnit(type, b))
+      byBase.get(b).push(ops.addUnit(type, b, { rate: type === 'squad' && R.usar ? USAR_RATE : 1 }))
     }
     for (const [b, units] of byBase) {
       const f = b.type === 'fire' || b.type === 'hospital' ? this.facilityFactor(b) : 1
@@ -998,14 +1020,16 @@ export class QuakeSim {
     const ambulances = Math.min(8, Math.ceil(waiting / 6))
     if (engines + squads + ambulances === 0) return
     const regional = clamp((this.mainPga - 0.1) / 0.4, 0, 1)
-    const at = this.time + aidDelay(regional) * 3600
+    // a staging point set up beforehand: crews from outside know where to report and are sent on from there
+    const staged = (this.response.staging ?? -1) >= 0
+    const at = this.time + Math.max(0.5, aidDelay(regional) - (staged ? STAGING_SAVES : 0)) * 3600
     this.ops.mutualAid('engine', engines, at)
     this.ops.mutualAid('squad', squads, at)
     this.ops.mutualAid('ambulance', ambulances, at)
     const parts = [[engines, 'engine'], [squads, 'rescue squad'], [ambulances, 'ambulance']].filter(([n]) => n).map(([n, w]) => `${n} ${w}${n > 1 ? 's' : ''}`)
     this.log(`Help called from neighbouring towns: ${parts.join(', ')}, expected in about ${Math.round((at - this.time) / 360) / 10} h.`, 'info')
     if (trapped >= 20) {
-      const t2 = this.time + aidDelay(regional, 'usar') * 3600
+      const t2 = this.time + (aidDelay(regional, 'usar') - (staged ? STAGING_SAVES : 0)) * 3600
       this.ops.mutualAid('squad', 2, t2, { rate: 2 })
       this.log(`A heavy urban search-and-rescue team has been requested; it should arrive in about ${Math.round((t2 - this.time) / 3600)} h.`, 'info')
     }
