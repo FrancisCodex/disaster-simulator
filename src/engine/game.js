@@ -376,6 +376,29 @@ export class Game {
     this.emit()
   }
 
+  /** The response as the operations panel shows it (Operations.view), or null before there is one. */
+  opsView() {
+    const ops = (this.run ?? this.quake)?.ops
+    if (!ops) return null
+    const v = ops.view(this.simTime)
+    const name = (b) => (b ? (b.type === 'civic' ? 'City hall' : BUILDING_TYPES[b.type]?.name ?? b.type) : 'outside the district')
+    const at = (k) => (k >= 0 ? { x: cellToWorld(k % GRID), z: cellToWorld(Math.floor(k / GRID)) } : null)
+    const drawn = new Map((this.world.life.respPoses ?? []).map((p) => [p.id, p]))
+    return {
+      incidents: v.incidents.map((i) => ({ key: i.key, kind: i.kind, bid: i.b.id, name: name(i.b), x: i.b.cx, z: i.b.cz, people: i.people, waiting: i.waiting, reached: i.reached, need: i.need, have: i.have })),
+      units: v.units.map((u) => {
+        const p = drawn.get(u.id)
+        return { id: u.id, type: u.type, state: u.state, home: name(u.home), aid: u.aid, job: u.job, target: u.target ? name(u.target) : null, eta: u.eta, load: u.load, ...(p ? { x: p.x, z: p.z } : at(u.cell)) }
+      }),
+    }
+  }
+
+  /** Point the camera at a spot on the map (the operations panel). */
+  lookAt(x, z) {
+    if (x == null) return
+    this.world.focus(x, z, 140)
+  }
+
   select(id) {
     this.selected = id
     this.emit()
@@ -2447,6 +2470,7 @@ export class Game {
         log: this.log.slice(),
         logSeq: this.logSeq,
         timeline: this.timeline,
+        ops: this.opsView(),
       }
       if (this.flood) {
         const f = this.flood

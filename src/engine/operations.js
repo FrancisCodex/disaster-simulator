@@ -200,6 +200,8 @@ export class Operations {
       if (!inc) this.incidents.set(x.key, (inc = { ...x, opened: t, units: new Set(), first: null }))
       inc.need = x.need
       inc.priority = x.priority
+      inc.people = x.people ?? 0
+      if (x.rank) inc.rank = x.rank
     }
     for (const [key, inc] of this.incidents) {
       if (seen.has(key)) continue
@@ -480,6 +482,23 @@ export class Operations {
       const u = this.addUnit(type, null, { aid: true, ...opts })
       u.arrives = at
     }
+  }
+
+  /**
+   * What the operations panel shows: the open incidents, most urgent first
+   * ({ key, kind, b, people, waiting s, need, have, reached }), and every unit
+   * ({ id, type, state, home, job key, eta s, cell }).
+   */
+  view(t = this.time) {
+    const incidents = [...this.incidents.values()]
+      .map((inc) => {
+        const have = {}
+        for (const u of inc.units) have[u.type] = (have[u.type] ?? 0) + 1
+        return { key: inc.key, kind: inc.kind, b: inc.b, people: inc.people ?? 0, opened: inc.opened, waiting: t - inc.opened, reached: inc.first != null, need: inc.need, have, priority: inc.priority }
+      })
+      .sort((a, b) => b.priority - a.priority)
+    const units = this.units.map((u) => ({ id: u.id, type: u.type, state: u.state, home: u.home, aid: u.aid, job: u.job?.key ?? null, target: u.target ?? null, eta: u.until > t && u.until < Infinity ? u.until - t : null, cell: u.route ? this.cellAt(u, t) : u.cell, load: u.load }))
+    return { incidents, units }
   }
 
   /** For the report: response times and what the response couldn't do. */

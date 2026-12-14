@@ -5,6 +5,7 @@ import { useIsMobile } from './useIsMobile.js'
 import { fmtInt, fmtMoney, fmtPeople } from '../engine/math.js'
 import { SignalChip } from './TyphoonScenario.jsx'
 import LensPanel from './LensPanel.jsx'
+import OpsPanel from './OpsPanel.jsx'
 import { buildFeed } from './news.js'
 import { NewsFeed, Ticker } from './NewsFeed.jsx'
 import { ReplayBar, Timeline, LiveChip } from './ReplayBar.jsx'
@@ -337,6 +338,7 @@ function DesktopSim({ s, view, game, replay, feed }) {
   const startHour = s.settings.startHour
   const [lenses, setLenses] = useState(false)
   const [feedOpen, setFeedOpen] = useState(readFeedOpen)
+  const [opsOpen, setOpsOpen] = useState(false)
   const lensOn = (sim.lens ?? 'city') !== 'city'
   // the button is the on/off switch: on opens the panel on the flood depth lens, off returns to the plain city
   const toggleLenses = () => {
@@ -380,7 +382,8 @@ function DesktopSim({ s, view, game, replay, feed }) {
 
       {/* middle: lenses on top; the feed, the ticker and the replay bar docked at the bottom */}
       <div className={`pointer-events-none absolute top-3 bottom-3 left-[17.5rem] flex flex-col justify-between gap-2 ${s.selected ? 'right-[21.5rem]' : 'right-3'}`}>
-        <div className="scroll-thin pointer-events-auto min-h-0 w-72 overflow-y-auto">
+        <div className="scroll-thin pointer-events-auto min-h-0 w-72 space-y-2 overflow-y-auto">
+          {opsOpen && sim.ops && <OpsPanel s={s} game={game} onClose={() => setOpsOpen(false)} />}
           {(lenses || lensOn) && !quake && (
             <LensPanel
               s={s}
@@ -400,6 +403,11 @@ function DesktopSim({ s, view, game, replay, feed }) {
           )}
           <Ticker items={feed} startHour={startHour} open={feedOpen} onToggle={toggleFeed} />
           <ReplayBar s={s} game={game} replay={replay}>
+            {sim.ops && (
+              <button onClick={() => setOpsOpen(!opsOpen)} title="Incidents and units" className={`rounded-md px-3 py-1.5 text-sm ${opsOpen ? 'bg-red-500/25 text-red-100 ring-1 ring-red-400' : 'text-slate-300 hover:bg-slate-700/60'}`}>
+                🚒 Response
+              </button>
+            )}
             {quake ? (
               <button onClick={() => game.toggleOverlay()} className={`rounded-md px-3 py-1.5 text-sm ${s.overlay ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400' : 'text-slate-300 hover:bg-slate-700/60'}`}>
                 Integrity view
@@ -493,6 +501,10 @@ function MobileSim({ s, view, game, replay, feed }) {
           <Sheet title="News feed" onClose={() => setSheet(null)}>
             <NewsFeed items={feed} startHour={s.settings.startHour} />
           </Sheet>
+        ) : sheet === 'ops' && sim.ops ? (
+          <div className="scroll-thin pointer-events-auto max-h-[55vh] overflow-y-auto">
+            <OpsPanel s={s} game={game} onClose={() => setSheet(null)} />
+          </div>
         ) : sheet === 'lens' ? (
           <div className="scroll-thin pointer-events-auto max-h-[55vh] overflow-y-auto">
             <LensPanel s={s} game={game} onClose={() => setSheet(null)} />
@@ -518,6 +530,11 @@ function MobileSim({ s, view, game, replay, feed }) {
           <button onClick={() => open('log')} className={tab('log')}>
             News
           </button>
+          {sim.ops && (
+            <button onClick={() => open('ops')} className={tab('ops')}>
+              Response
+            </button>
+          )}
           <button
             onClick={() => {
               if (quake) return game.toggleOverlay()

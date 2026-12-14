@@ -500,12 +500,12 @@ export class StormRun {
       const n = r.s.present
       if (n < 0.5) continue
       // the most endangered first, then the most people
-      out.push({ key: `flood:${r.b.id}`, kind: 'flood', b: r.b, need: { boat: Math.min(3, Math.ceil(n / 4)) }, priority: priority({ lives: clamp(5 + 10 * r.danger, 1, 50) }) + Math.min(n, 99) })
+      out.push({ key: `flood:${r.b.id}`, kind: 'flood', b: r.b, people: n, need: { boat: Math.min(3, Math.ceil(n / 4)) }, priority: priority({ lives: clamp(5 + 10 * r.danger, 1, 50) }) + Math.min(n, 99) })
     }
     for (const b of this.city.buildings) {
       const s = im.st.get(b.id)
       if (!s?.burning || b.removed) continue
-      out.push({ key: `fire:${b.id}`, kind: 'fire', b, need: { engine: b.floors >= 6 || s.fireI > 0.6 ? 2 : 1 }, priority: priority({ lives: s.present, spread: s.fireI, value: b.value }) })
+      out.push({ key: `fire:${b.id}`, kind: 'fire', b, people: s.present, need: { engine: b.floors >= 6 || s.fireI > 0.6 ? 2 : 1 }, priority: priority({ lives: s.present, spread: s.fireI, value: b.value }) })
     }
     ops.update(t, out)
   }
