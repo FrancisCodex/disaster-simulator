@@ -1354,8 +1354,8 @@ export class Game {
     delete sim.timeline
     delete sim.lensCell
     delete sim.lensStats
-    // what the replay needs to draw the city at this moment: the water (cm per cell, and the sea) and each building's state
-    const vis = { b: this.world.buildingStates() }
+    // what the replay needs to draw the city at this moment: the water (cm per cell, and the sea), each building's state and the closed streets
+    const vis = { b: this.world.buildingStates(), roads: this.world.life.closureBits() }
     if (this.flood) {
       const h = this.flood.h
       const q = (vis.h = new Uint16Array(h.length))
@@ -1387,6 +1387,7 @@ export class Game {
         this.replay = null
         if (this.flood) w.updateWater(this.flood)
         w.showBuildingStates(null)
+        w.life.showClosures(null)
       }
       return
     }
@@ -1416,7 +1417,10 @@ export class Game {
       past.seaZ = lerp(A.vis.seaZ ?? this.flood.seaZ, B.vis?.seaZ ?? A.vis.seaZ ?? this.flood.seaZ, k)
       w.updateWater(past, true)
     }
-    if (first || !sameFrame) w.showBuildingStates(A.vis?.b)
+    if (first || !sameFrame) {
+      w.showBuildingStates(A.vis?.b)
+      w.life.showClosures(A.vis?.roads)
+    }
   }
 
   setSpeed(i) {

@@ -20,7 +20,7 @@ import { KERB } from './roads.js'
 import { analyzeRoads, AVENUE, JUNCTION, STREET, END, BEND } from './roadNet.js'
 import { vehicleModelMaterial } from './quaternius.js'
 import { mmiFromPga } from './quakePhysics.js'
-import { TREE, POLE } from './roadState.js'
+import { TREE, POLE, bitAt } from './roadState.js'
 
 /** Fear (0..1) from felt shaking (surface PGA in g): none at intensity IV (felt outdoors by few), ¼ at V, ½ at VI, ¾ at VII, full at VIII. */
 const PANIC = 0.88 // fear above which people run blindly
@@ -63,6 +63,23 @@ function lightsMaterial() {
 
 const pick = (arr, r) => arr[Math.floor(r() * arr.length)]
 
+/** A road-closed sawhorse, 2.4 m wide, its long axis along x: red and white bars on grey legs. */
+function barrierGeometry() {
+  const tint = (g, hex) => {
+    _c.set(hex)
+    const n = g.attributes.position.count
+    const col = new Float32Array(n * 3)
+    for (let q = 0; q < n; q++) col.set([_c.r, _c.g, _c.b], q * 3)
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3))
+    return g
+  }
+  const parts = []
+  for (const y of [0.95, 0.6])
+    for (let q = 0; q < 4; q++) parts.push(tint(new THREE.BoxGeometry(0.6, 0.2, 0.06).translate(-0.9 + q * 0.6, y, 0), q % 2 ? '#f2f2ee' : '#d4322a'))
+  for (const x of [-1.05, 1.05]) parts.push(tint(new THREE.BoxGeometry(0.07, 1.05, 0.5).translate(x, 0.52, 0), '#55595f'))
+  return mergeGeometries(parts.map((g) => g.toNonIndexed()))
+}
+
 export class CityLife {
   constructor(scene, world) {
     this.scene = scene
@@ -98,6 +115,10 @@ export class CityLife {
     // Rubble, bridges and landslides block traffic only once the picture shows
     // them (reveal): a collapse is decided an instant before it is animated.
     this.roads = null
+    this.revealN = 0 // bumped whenever more of the closures show (the barriers are redrawn against it)
+    this.closureView = null // a replay frame's closures (bits), or null for the live ones
+    this.barriers = null
+    this.barrierKey = ''
     this.seen = new Uint8Array(N * N) // cells whose closure the picture has caught up with
     this.local = new Uint8Array(N * N) // closed by the picture alone: big debris pieces at rest on the road
     this.heat = new Uint8Array(N * N) // too hot to pass beside a fire
@@ -648,7 +669,9 @@ export class CityLife {
   attachRoads(roads) {
     this.roads = roads
     this.seen.fill(0)
+    this.revealN++
     this.refreshBlocked()
+    this.drawBarriers()
   }
 
   /** Is road cell k closed to traffic by the simulation, as far as the picture shows? */
@@ -665,8 +688,10 @@ export class CityLife {
 
   /** The picture now shows whatever closes road cell k. */
   reveal(k) {
+    if (this.seen[k]) return
     this.seen[k] = 1
     if (this.simClosed(k)) {
+      this.revealN++
       this.blocked[k] = 1
       this.deadCache = null
     }
@@ -675,6 +700,67 @@ export class CityLife {
   /** Building b's collapse is on screen: the streets its rubble closed are blocked. */
   revealAround(b) {
     for (const k of this.roads?.cause.get(b.id) ?? []) this.reveal(k)
+  }
+
+  /** The closed road cells the picture shows now, as a bitset (RoadState.bits format), for the replay. */
+  closureBits() {
+    const out = new Uint8Array(Math.ceil(this.blocked.length / 8))
+    if (this.roads) for (let k = 0; k < this.blocked.length; k++) if (this.simClosed(k)) out[k >> 3] |= 1 << (k & 7)
+    return out
+  }
+
+  /** Show a replay frame's closures (bits from closureBits), or the live ones (null). */
+  showClosures(bits) {
+    this.closureView = bits ?? null
+    this.drawBarriers()
+  }
+
+  /**
+   * Red-and-white barriers where an open street runs into a closed one: the
+   * closure is otherwise hard to see under the rubble, and invisible on a
+   * bridge deck. Two per edge, across the carriageway.
+   */
+  drawBarriers() {
+    if (!this.road) return
+    const view = this.closureView
+    const shut = view ? (k) => !!bitAt(view, k) : (k) => this.simClosed(k)
+    const spots = []
+    for (let k = 0; k < this.road.length; k++) {
+      if (!this.road[k] || shut(k)) continue
+      const i = k % GRID
+      const j = (k - i) / GRID
+      for (let d = 0; d < 4; d++) {
+        const ii = i + DIRS[d][0]
+        const jj = j + DIRS[d][1]
+        if (ii < 0 || jj < 0 || ii >= GRID || jj >= GRID) continue
+        const nk = idx(ii, jj)
+        if (!this.road[nk] || !shut(nk)) continue
+        const [dx, dz] = DIRS[d]
+        for (const s of [-1.9, 1.9]) {
+          const x = cellToWorld(i) + dx * CELL * 0.42 - dz * s
+          const z = cellToWorld(j) + dz * CELL * 0.42 + dx * s
+          spots.push({ x, z, y: this.heightAt(k, x, z), yaw: Math.atan2(-dz, dx) + Math.PI / 2 })
+        }
+      }
+    }
+    let mesh = this.barriers
+    if (!mesh || mesh.instanceMatrix.count < spots.length) {
+      if (mesh) {
+        this.group.remove(mesh)
+        mesh.dispose()
+      }
+      const cap = Math.max(64, 2 ** Math.ceil(Math.log2(spots.length + 1)))
+      mesh = this.barriers = new THREE.InstancedMesh(barrierGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 }), cap)
+      mesh.castShadow = true
+      mesh.frustumCulled = false
+      this.group.add(mesh)
+    }
+    spots.forEach((p, q) => {
+      _m.makeRotationY(p.yaw).setPosition(p.x, p.y, p.z)
+      mesh.setMatrixAt(q, _m)
+    })
+    mesh.count = spots.length
+    mesh.instanceMatrix.needsUpdate = true
   }
 
   /** Close road cell k for traffic only: a big debris piece lies on it. The simulation doesn't know. */
@@ -818,6 +904,12 @@ export class CityLife {
         scorch(i, j, i, j)
       }
       this.refreshBlocked()
+      // redraw the barriers once more closures show
+      const key = `${this.roads?.version ?? -1}:${this.revealN}`
+      if (!this.closureView && key !== this.barrierKey) {
+        this.barrierKey = key
+        this.drawBarriers()
+      }
     }
     // pedestrians currently out on the carriageway, per cell (for drivers to yield)
     this.crossing = new Map()
