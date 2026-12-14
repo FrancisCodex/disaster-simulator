@@ -116,6 +116,7 @@ export class CityLife {
     const road = net.road
     this.road = road
     this.blocked = new Uint8Array(N * N) // impassable now: closed by the simulation and shown, big debris, fire
+    this.noEntry = new Uint8Array(N * N) // in a block that is closed somewhere: no turning into it (see buildBlocks)
     // The simulation's RoadState (attachRoads) decides which streets are closed.
     // Rubble, bridges and landslides block traffic only once the picture shows
     // them (reveal): a collapse is decided an instant before it is animated.
@@ -157,6 +158,7 @@ export class CityLife {
         if (legal(k, inward)) this.edgeEntries.push({ k, d: inward }) // arrive from this side
       }
     }
+    this.buildBlocks()
     // every cell of one intersection shares the same signal timing
     const phase = []
     this.signalOffset = new Float32Array(N * N)
@@ -706,7 +708,68 @@ export class CityLife {
 
   refreshBlocked() {
     for (let k = 0; k < this.blocked.length; k++) this.blocked[k] = this.simClosed(k) | this.local[k] | this.heat[k]
+    // a block closed anywhere is closed to traffic from end to end
+    this.noEntry.fill(0)
+    for (const b of this.blocks ?? []) if (this.blockShut(b, (k) => this.simClosed(k))) for (const k of b.cells) this.noEntry[k] = 1
     this.deadCache = null
+  }
+
+  /**
+   * Split the streets into blocks: the runs of road between two junctions (or a
+   * junction and the map's edge), along which traffic can't turn off. A closure
+   * anywhere in a block closes all of it, as a real road closure is signed and
+   * coned off at the junctions: nobody is sent into a stretch they can't get
+   * through. Each block keeps its ends: the cell, the junction beyond it (-1 at
+   * the map's edge), the direction from one to the other, and whether traffic
+   * can drive in there.
+   */
+  buildBlocks() {
+    const { net, carOut } = this
+    const N = GRID
+    const block = new Int32Array(N * N).fill(-1)
+    const linked = (k, d, nk) => carOut[k] & (1 << d) || carOut[nk] & (1 << ((d + 2) % 4))
+    const blocks = []
+    for (let k0 = 0; k0 < N * N; k0++) {
+      if (!this.road[k0] || net.kind[k0] === JUNCTION || block[k0] >= 0) continue
+      const b = { cells: [], ends: [] }
+      block[k0] = blocks.length
+      const stack = [k0]
+      while (stack.length) {
+        const k = stack.pop()
+        b.cells.push(k)
+        const i = k % N
+        const j = (k - i) / N
+        for (let d = 0; d < 4; d++) {
+          const ii = i + DIRS[d][0]
+          const jj = j + DIRS[d][1]
+          if (ii < 0 || jj < 0 || ii >= N || jj >= N) {
+            // the road runs off the map here
+            const inward = (d + 2) % 4
+            if (this.edgeExit[k] & (1 << d) || this.edgeEntries.some((e) => e.k === k && e.d === inward)) b.ends.push({ k, nk: -1, d, entry: this.edgeEntries.some((e) => e.k === k && e.d === inward) })
+            continue
+          }
+          const nk = idx(ii, jj)
+          if (!this.road[nk] || !linked(k, d, nk)) continue
+          if (net.kind[nk] === JUNCTION) {
+            b.ends.push({ k, nk, d, entry: !!(carOut[nk] & (1 << ((d + 2) % 4))) })
+            continue
+          }
+          if (block[nk] >= 0) continue
+          block[nk] = blocks.length
+          stack.push(nk)
+        }
+      }
+      blocks.push(b)
+    }
+    this.blocks = blocks
+    this.blockOf = block
+  }
+
+  /** Is block b closed (shut(k) says which cells are), in itself or at a junction it ends at? */
+  blockShut(b, shut) {
+    for (const k of b.cells) if (shut(k)) return true
+    for (const e of b.ends) if (e.nk >= 0 && shut(e.nk)) return true
+    return false
   }
 
   /** The picture now shows whatever closes road cell k. */
@@ -821,29 +884,26 @@ export class CityLife {
   }
 
   /**
-   * Red-and-white barriers where an open street runs into a closed one: the
-   * closure is otherwise hard to see under the rubble, and invisible on a
-   * bridge deck. Two per edge, across the carriageway.
+   * Red-and-white barriers across the entries of each closed block (see
+   * buildBlocks), at the junctions where traffic would turn in: two across the
+   * carriageway, as a road closure is signed. Nothing mid-block.
    */
   drawBarriers() {
-    if (!this.road) return
+    if (!this.road || !this.blocks) return
     const shut = (k) => this.viewShut(k)
     const spots = []
-    for (let k = 0; k < this.road.length; k++) {
-      if (!this.road[k] || shut(k)) continue
-      const i = k % GRID
-      const j = (k - i) / GRID
-      for (let d = 0; d < 4; d++) {
-        const ii = i + DIRS[d][0]
-        const jj = j + DIRS[d][1]
-        if (ii < 0 || jj < 0 || ii >= GRID || jj >= GRID) continue
-        const nk = idx(ii, jj)
-        if (!this.road[nk] || !shut(nk)) continue
-        const [dx, dz] = DIRS[d]
+    for (const b of this.blocks) {
+      if (!this.blockShut(b, shut)) continue
+      // where traffic could drive in, unless the junction there is itself closed
+      for (const e of b.ends) {
+        if (!e.entry || (e.nk >= 0 && shut(e.nk))) continue
+        const i = e.k % GRID
+        const j = (e.k - i) / GRID
+        const [dx, dz] = DIRS[e.d]
         for (const s of [-1.9, 1.9]) {
           const x = cellToWorld(i) + dx * CELL * 0.42 - dz * s
           const z = cellToWorld(j) + dz * CELL * 0.42 + dx * s
-          spots.push({ x, z, y: this.heightAt(k, x, z), yaw: Math.atan2(-dz, dx) + Math.PI / 2 })
+          spots.push({ x, z, y: this.heightAt(e.k, x, z), yaw: Math.atan2(-dz, dx) + Math.PI / 2 })
         }
       }
     }
@@ -1210,7 +1270,8 @@ export class CityLife {
           const r = Math.random()
           c.planK = nk
           c.planDir = r < 0.6 ? c.dir : r < 0.8 ? (c.dir + 1) % 4 : (c.dir + 3) % 4
-          if (this.deadAhead(this.turnExit(nk, c.dir, c.planDir), c.planDir)) c.planDir = c.dir
+          const out = this.turnExit(nk, c.dir, c.planDir)
+          if (this.deadAhead(out, c.planDir) || this.noEntry[out]) c.planDir = c.dir
         }
         // approaching an intersection: signal, then right of way
         if (inter[nk] && !inter[c.k]) {
@@ -1224,7 +1285,15 @@ export class CityLife {
             desired = Math.min(desired, Math.sqrt(2 * 5.5 * stopAt))
             if (c.t >= 0.42) desired = 0
           } else c.gateWait = 0
-        } else if (blocked[nk]) desired = Math.min(desired, Math.sqrt(2 * 5.5 * Math.max(0, (0.42 - c.t) * c.path.len)))
+        } else if (blocked[nk]) {
+          desired = Math.min(desired, Math.sqrt(2 * 5.5 * Math.max(0, (0.42 - c.t) * c.path.len)))
+          // stopped short of a closure that appeared ahead: turn round here rather than wait
+          if (c.speed < 0.3 && c.wait > 3 && !c.halt && !c.path.turn) {
+            this.enterCell(c, c.k, c.dir, { x: c.x, z: c.z })
+            c.t = 0
+            c.wait = 0
+          }
+        }
         if (desired < 0.3 && c.speed < 0.3) c.wait += dt
         else c.wait = 0
         if (c.wait > 90) this.respawn(c) // last resort: wreckage has sealed the road
@@ -1464,7 +1533,13 @@ export class CityLife {
     const i = k % GRID
     const j = (k - i) / GRID
     const back = (inDir + 2) % 4
-    const opts = [0, 1, 2, 3].filter((d) => d !== back && carOut[k] & (1 << d) && !blocked[idx(i + DIRS[d][0], j + DIRS[d][1])])
+    const noEntry = this.noEntry
+    // not into a closed cell, nor into a closed block from outside it
+    const opts = [0, 1, 2, 3].filter((d) => {
+      if (d === back || !(carOut[k] & (1 << d))) return false
+      const nk = idx(i + DIRS[d][0], j + DIRS[d][1])
+      return !blocked[nk] && (noEntry[k] || !noEntry[nk])
+    })
     if (entering) {
       c.entryDir = inDir
       c.exitDir = c.planK === k ? c.planDir : inDir
@@ -1479,7 +1554,7 @@ export class CityLife {
     if (exits.length && (!opts.length || Math.random() < 0.6)) {
       dir = exits[Math.floor(Math.random() * exits.length)]
       c.exiting = true
-    } else if (!opts.length) dir = carOut[k] & (1 << back) ? back : inDir
+    } else if (!opts.length) dir = carOut[k] & (1 << back) || noEntry[k] ? back : inDir // in a closed block, even a one-way street is driven back out
     else if (inter[k]) {
       if (opts.includes(c.exitDir)) dir = c.exitDir
       else if (!opts.includes(inDir)) dir = c.exitDir = pickFrom[Math.floor(Math.random() * pickFrom.length)]
@@ -1608,7 +1683,7 @@ export class CityLife {
     let e = null
     for (let tries = 0; tries < 12 && E.length; tries++) {
       const cand = E[Math.floor(Math.random() * E.length)]
-      if (this.blocked[cand.k]) continue
+      if (this.blocked[cand.k] || this.noEntry[cand.k]) continue
       const x = cellToWorld(cand.k % GRID)
       const z = cellToWorld(Math.floor(cand.k / GRID))
       if (this.cars.some((o) => o !== c && o.state !== 'exit' && Math.abs(o.x - x) < 12 && Math.abs(o.z - z) < 12)) continue
