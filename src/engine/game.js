@@ -1315,13 +1315,13 @@ export class Game {
         this.world.subsurface.build(city)
         this.world.subsurface.setQuake(this.world.subsurface.quake)
       }
-      this.quake = new QuakeSim(city, this.level, { warning: this.upgrades.quakeWarning, gasShutoff: this.upgrades.gasShutoff, startHour: settings.startHour, rng: this.rng })
+      this.quake = new QuakeSim(city, this.level, { warning: this.upgrades.quakeWarning, gasShutoff: this.upgrades.gasShutoff, startHour: settings.startHour, rng: this.rng, seed: settings.seed })
       // the same earthquake, run unseen on the city as it was generated: the "without preparations" in the results
       this.shadow = null
       if (this.baselineCity) {
         const base = structuredClone(this.baselineCity)
         if (SOILS[this.level.soil] !== undefined) base.soil.fill(SOILS[this.level.soil])
-        this.shadow = new QuakeSim(base, this.level, { startHour: settings.startHour, rng: new Rng((settings.seed ^ 0x5bd1e995) >>> 0) })
+        this.shadow = new QuakeSim(base, this.level, { startHour: settings.startHour, rng: new Rng((settings.seed ^ 0x5bd1e995) >>> 0), seed: settings.seed })
       }
       this.population = this.quake.population
       this.pushLog(0, `A normal day in ${city.name}. ${stats.present.toLocaleString()} people are in the district…`, 'info')

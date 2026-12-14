@@ -27,7 +27,7 @@ export class FloodImpact {
    * warning: river gauges, sirens and radios (orders spread fast); surgeWarning: plain-language surge warnings;
    * drills: practised communities; surgeZone: how high above mean sea level the coastal zone reaches (m).
    */
-  constructor(city, sim, { warning = false, surgeWarning = false, drills = false, startHour = 8, signal = () => 0, surgeZone = 0, rng }) {
+  constructor(city, sim, { warning = false, surgeWarning = false, drills = false, startHour = 8, signal = () => 0, surgeZone = 0, rng, roads = null }) {
     this.city = city
     this.sim = sim
     this.warningSystem = warning
@@ -35,6 +35,7 @@ export class FloodImpact {
     this.drills = drills
     this.signal = signal // PAGASA wind signal in force over the city
     this.rng = rng
+    this.roads = roads // RoadState: wreckage of a house swept away closes the street beside it
     this.coast = city.coast ?? null
     this.surgeZone = surgeZone
     this.warned = false
@@ -255,6 +256,7 @@ export class FloodImpact {
           s.hz -= Math.log(1 - clamp(dtH * 2, 0, 0.999))
           if (s.hz >= s.e) {
             s.collapsed = true
+            this.roads?.rubbleAround(b)
             const dead = s.present * 0.35
             this.kill(b, s, dead, 'collapse')
             s.injured += s.present * 0.2

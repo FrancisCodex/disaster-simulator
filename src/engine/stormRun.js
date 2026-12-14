@@ -27,6 +27,7 @@ import { signalAt } from './typhoonPhysics.js'
 import { WindDamage } from './windDamage.js'
 import { StormHazards, STRIKE_R } from './stormHazards.js'
 import { FireSim } from './fireSim.js'
+import { RoadState } from './roadState.js'
 
 const HALF = (GRID * CELL) / 2
 
@@ -84,8 +85,9 @@ export class StormRun {
     this.rng = new Rng((seed ^ 0x5bd1e995) >>> 0)
     this.typhoon = new TyphoonSim(level, { place: city.name, shoreRise: shoreRise(city) })
     this.flood = new FloodSim(city, { storm: this.typhoon, drainage: P.drainage + 15 * (U.drainage || 0), tideGates: !!U.tideGates, generators: !!U.pumpGenerators })
-    this.impact = new FloodImpact(city, this.flood, { warning: !!U.floodWarning, surgeWarning: !!U.surgeWarning, drills: !!U.drills, startHour, signal: () => this.typhoon.signal, surgeZone: this.typhoon.fc.sea?.peak ?? 0, rng: this.rng })
-    this.windDmg = new WindDamage(city, this.impact, this.typhoon, { rng: new Rng((seed ^ 0x2545f491) >>> 0), life: fx.life ?? null, treeCare: !!U.treeCare, poles: U.poles || 0 })
+    this.roads = new RoadState(city, (seed ^ 0x68e31da4) >>> 0) // streets closed by fallen trees, poles and wreckage
+    this.impact = new FloodImpact(city, this.flood, { warning: !!U.floodWarning, surgeWarning: !!U.surgeWarning, drills: !!U.drills, startHour, signal: () => this.typhoon.signal, surgeZone: this.typhoon.fc.sea?.peak ?? 0, rng: this.rng, roads: this.roads })
+    this.windDmg = new WindDamage(city, this.impact, this.typhoon, { rng: new Rng((seed ^ 0x2545f491) >>> 0), roads: this.roads, life: fx.life ?? null, treeCare: !!U.treeCare, poles: U.poles || 0 })
     // lightning, tornadoes, and the fires lightning starts
     this.hazards = new StormHazards(this.typhoon, { rng: new Rng((seed ^ 0x3c6ef372) >>> 0), mode: level.tornado ?? 'natural', centre: { x: cellToWorld(city.center.i), z: cellToWorld(city.center.j) } })
     this.tyFire = new FireSim(city, new Rng((seed ^ 0x1b873593) >>> 0))

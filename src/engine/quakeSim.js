@@ -9,6 +9,7 @@ import { GRID, CELL, CONSTRUCTION, FRAGILITY_BETA, QUAKE_CASUALTY, QUAKE_CASUALT
 import { occupancyAt, idx } from './cityGen.js'
 import { GroundFailure } from './groundFailure.js'
 import { FireSim } from './fireSim.js'
+import { RoadState } from './roadState.js'
 import { normCdf, clamp } from './math.js'
 import { sourceParams, faultGeometry, siteDistances, rockPga, siteFactor, gmpeFor, MECHANISMS, SOIL_VS30 } from './quakePhysics.js'
 
@@ -209,8 +210,10 @@ export const compass = (az) => DIRS[(Math.round(((Math.atan2(Math.cos(az), -Math
 export const quakeAzimuth = (ev, randomAz) => (ev.bearing == null ? randomAz : Math.atan2(-Math.cos((ev.bearing * Math.PI) / 180), Math.sin((ev.bearing * Math.PI) / 180)))
 
 export class QuakeSim {
-  constructor(city, level, { warning = false, gasShutoff = false, startHour = 8, rng }) {
+  /** seed: the run's seed (only the street closures draw from it, so the main random stream is untouched). */
+  constructor(city, level, { warning = false, gasShutoff = false, startHour = 8, rng, seed = 0 }) {
     this.city = city
+    this.roads = new RoadState(city, (seed ^ 0x68e31da4) >>> 0) // streets closed by rubble, landslides and bridges
     this.level = level
     this.rng = rng
     this.warning = warning
@@ -432,6 +435,7 @@ export class QuakeSim {
         spans[m].ds = newDs
         spans[m].collapsed = collapse
         if (collapse) spans[m].dropAt = dropAt
+        if (newDs >= 3) this.roads.closeBridge(spans[m])
         changed.push(m)
       }
       const sp = spans[grp.spans[0]]
@@ -482,6 +486,7 @@ export class QuakeSim {
     for (let k = 0; k < field.length; k++) if (!field[k]) field[k] = surfacePga(k) // river channel
     vis.field = field
     vis.bridges = this.bridgeShock(shock, field)
+    for (const sl of g.slides) this.roads.closeSlide(sl)
     const buried = this.slideTargets(g.slides)
     // how fast the ground shakes, on each kind of soil
     const rjb0 = siteDistances(shock.geo, 0, 0).rjb
@@ -741,6 +746,7 @@ export class QuakeSim {
 
   /** A building came down: if it was burning, its burning debris is flung around it. */
   onCollapse(b, s) {
+    this.roads.rubbleAround(b)
     if (!s.burning || s.fireI < 0.2) return
     this.fire.collapseBrands(b, this.st, (o, os) => this.ignite(o, os, 'debris'))
   }
