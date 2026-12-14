@@ -5,6 +5,7 @@
 import * as THREE from 'three'
 import { shapeOf } from './archetypes.js'
 import { BLD_TEXELS, makeBodyMaterial, makeDetailMaterial, makePartsDepthMaterial } from './materials.js'
+import { debrisModel } from './debrisModels.js'
 
 const FLAT = (g) => {
   const n = g.index ? g.toNonIndexed() : g
@@ -179,6 +180,16 @@ export class BuildingParts {
     // rubble heaps strew many small blocks, bars and lumps
     const caps = { box: FRAG_ROWS * 4, cyl: 3072, pyr: 2048, dome: 1024 }
     for (const g in this.geos) pool(g, this.geos[g], caps[g] ?? 768, this.detailMat, detailDepth, false)
+    // the broken lumps modelled in Blender (debrisModels.js), if they have loaded: base at y = 0 like the others
+    this.lumps = []
+    for (const name of ['rock_a', 'rock_b', 'rock_c', 'slab']) {
+      const geo = debrisModel(name)
+      if (!geo) continue
+      this.lumpGeos ??= {}
+      this.lumpGeos[name] ??= geo.clone().translate(0, 0.5, 0)
+      pool(name, this.lumpGeos[name], 1536, this.detailMat, detailDepth, false)
+      this.lumps.push(name)
+    }
   }
 
   /** A free wreckage row, or -1. */

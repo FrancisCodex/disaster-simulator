@@ -20,6 +20,7 @@ import { Subsurface } from './subsurface.js'
 import { loadModels } from './quaternius.js'
 import { loadCarModels } from './carModels.js'
 import { loadPropModels } from './propModels.js'
+import { loadDebrisModels } from './debrisModels.js'
 import { loadResponderModels } from './responderModels.js'
 import { Wreckage } from './wreckage.js'
 import { buildingPeriod } from './quakeSim.js'
@@ -172,6 +173,12 @@ export class World {
     loadPropModels().then(() => {
       this.life.usePropModels()
       if (this.city && !this.propsDisturbed()) this.buildProps()
+    })
+    // the loose debris modelled in Blender (scripts/blender/debris.py): new pieces, the rubble in the streets
+    // and the heaps of the next city built use it
+    loadDebrisModels().then((m) => {
+      this.debris.setModels(m)
+      this.life.useDebrisModels()
     })
     // the emergency vehicles modelled in Blender (scripts/blender/responders.py)
     loadResponderModels().then((m) => this.life.setResponderModels(m))
@@ -2659,7 +2666,7 @@ export class World {
       const out = 1 + Math.random() * 3
       const glass = BUILDING_TYPES[b.type].windows >= 2 && Math.random() < 0.6
       const size = glass ? 0.4 + Math.random() * 0.5 : 0.5 + Math.random() * 1.1
-      this.debris.spawn(x + a.ux * a.vis, y, z + a.uz * a.vis, nx * out + a.vx, 0, nz * out + a.vz, size, glass ? 0x9fc0d4 : b.color, { src: b.id, facade: true })
+      this.debris.spawn(x + a.ux * a.vis, y, z + a.uz * a.vis, nx * out + a.vx, 0, nz * out + a.vz, size, glass ? 0x9fc0d4 : b.color, { src: b.id, facade: true, kind: glass ? 'shard' : undefined })
     }
   }
 

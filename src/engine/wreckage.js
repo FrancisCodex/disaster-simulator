@@ -656,7 +656,8 @@ export class Wreckage {
       const s = Math.min(rx, rz) * (0.35 + Math.random() * 0.35)
       bld.fragPart(row, 'pyr', { x: u * rx, y: top(u, v) * 0.55, z: v * rz, ry: Math.random() * 3, w: s, h: h * (0.35 + Math.random() * 0.4), d: s * (0.7 + Math.random() * 0.6), color: pick() })
     }
-    // broken blocks lying in and on it
+    // broken blocks lying in and on it: lumps of concrete (debris.py) where they have loaded
+    const lumps = bld.lumps ?? []
     const n = Math.round(Math.min(60, Math.max(12, (b.fw * b.fd) / 18)))
     for (let q = 0; q < n; q++) {
       const r = Math.sqrt(Math.random()) * 0.95
@@ -664,7 +665,8 @@ export class Wreckage {
       const u = r * Math.cos(a)
       const v = r * Math.sin(a)
       const s = 0.3 + Math.random() ** 2 * 1.8
-      bld.fragPart(row, 'box', { x: u * rx, y: top(u, v) - s * 0.35, z: v * rz, ry: Math.random() * 3, w: s * (0.6 + Math.random() * 0.8), h: s * (0.3 + Math.random() * 0.5), d: s * (0.6 + Math.random() * 0.8), color: pick() })
+      const key = lumps.length ? lumps[Math.floor(Math.random() * lumps.length)] : 'box'
+      bld.fragPart(row, key, { x: u * rx, y: top(u, v) - s * 0.35, z: v * rz, ry: Math.random() * 3, w: s * (0.6 + Math.random() * 0.8), h: s * (0.3 + Math.random() * 0.5), d: s * (0.6 + Math.random() * 0.8), color: pick() })
     }
     // reinforcing bars bent up out of the concrete
     for (let q = 0; q < Math.min(8, Math.round(n / 8)); q++) {

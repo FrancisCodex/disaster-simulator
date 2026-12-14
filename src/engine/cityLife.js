@@ -20,6 +20,7 @@ import { KERB } from './roads.js'
 import { analyzeRoads, AVENUE, JUNCTION, STREET, END, BEND } from './roadNet.js'
 import { vehicleModelMaterial } from './quaternius.js'
 import { propModel, propMaterial } from './propModels.js'
+import { debrisModel } from './debrisModels.js'
 import { mmiFromPga } from './quakePhysics.js'
 import { TREE, POLE, RUBBLE, CARRIAGEWAY, bitAt } from './roadState.js'
 
@@ -75,9 +76,17 @@ function lightsMaterial() {
 
 const pick = (arr, r) => arr[Math.floor(r() * arr.length)]
 
+let spillGeo = null
+
 /** A chunk of broken concrete: a unit block sitting on the ground, its corners knocked off. */
 function spillGeometry() {
-  return new THREE.DodecahedronGeometry(0.62, 0).scale(1, 0.8, 1).translate(0, 0.35, 0)
+  // a lump of broken concrete (debris.py) if it has loaded, about the size of the stone it replaces
+  const lump = debrisModel('rock_b')
+  if (lump) return (spillGeo ??= lump.clone().scale(1.25, 0.95, 1.25).translate(0, 0.4, 0))
+  const g = new THREE.DodecahedronGeometry(0.62, 0).scale(1, 0.8, 1).translate(0, 0.35, 0)
+  // white vertex colours: the instance colour shades it, as on the model
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(1), 3))
+  return g
 }
 
 /** A traffic cone, 0.7 m: orange with a white band, on a square base. */
@@ -389,6 +398,13 @@ export class CityLife {
     this.buildStreetLights()
     this.buildSignals()
     this.buildFields()
+  }
+
+  /** The debris models (debrisModels.js) have loaded: the rubble in the streets is drawn with them. */
+  useDebrisModels() {
+    if (!this.spill || !debrisModel('rock_b') || this.spill.geometry.userData.model) return
+    this.spill.geometry.dispose()
+    this.spill.geometry = spillGeometry()
   }
 
   /**
@@ -1098,7 +1114,7 @@ export class CityLife {
           spots.push({ x, z, y: this.world.groundAt(x, z) + 0.02, yaw: rng.float(0, Math.PI), tilt: rng.float(-0.35, 0.35), sx: size, sy: size * rng.float(0.45, 0.95), sz: size * rng.float(0.6, 1.2), color: SHADES[rng.int(0, SHADES.length - 1)] })
         }
       }
-    this.placeInstances('spill', (cap) => new THREE.InstancedMesh(spillGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.95, flatShading: true }), cap), spots)
+    this.placeInstances('spill', (cap) => new THREE.InstancedMesh(spillGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.95, flatShading: true, vertexColors: true }), cap), spots)
   }
 
   /**

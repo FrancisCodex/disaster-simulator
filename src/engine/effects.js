@@ -1,6 +1,7 @@
 // Visual effects: GPU point particles (fire, smoke, dust), rigid-body debris,
 // and rain streaks.
 import * as THREE from 'three'
+import { randomLump } from './debrisModels.js'
 
 function makeSoftTexture() {
   const c = document.createElement('canvas')
@@ -106,17 +107,19 @@ const _s = new THREE.Vector3()
 const _p = new THREE.Vector3()
 const _c = new THREE.Color()
 
-/** Simple rigid-body debris: gravity, ground contact with restitution and friction, sleeping. */
+/**
+ * Simple rigid-body debris: gravity, ground contact with restitution and friction, sleeping.
+ * Each piece is drawn by the mesh of its kind: a plain box, or once the Blender
+ * models (debrisModels.js) have loaded a concrete lump, slab, bricks, roof sheet
+ * or glass shard. Every kind fills the unit box, scaled to the piece's size.
+ */
 export class Debris {
   constructor(scene, max = 3000) {
     this.max = max
-    const geo = new THREE.BoxGeometry(1, 1, 1)
-    const mat = new THREE.MeshStandardMaterial({ roughness: 0.9 })
-    this.mesh = new THREE.InstancedMesh(geo, mat, max)
-    this.mesh.castShadow = true
-    this.mesh.receiveShadow = true
-    this.mesh.count = 0
-    this.mesh.frustumCulled = false
+    // all the kinds' meshes, moved together (the cut-away block shakes it)
+    this.mesh = new THREE.Group()
+    this.kinds = {}
+    this.addKind('box', new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ roughness: 0.9 }))
     this.items = []
     this.cursor = 0
     scene.add(this.mesh)
@@ -124,23 +127,65 @@ export class Debris {
     this.wind = [0, 0] // m/s, world x and z: carries windborne pieces
   }
 
+  addKind(name, geo, mat) {
+    const mesh = new THREE.InstancedMesh(geo, mat, this.max)
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    mesh.count = 0
+    mesh.frustumCulled = false
+    mesh.setColorAt(0, _c.set(0xffffff))
+    this.mesh.add(mesh)
+    this.kinds[name] = { mesh, free: [], used: 0, dirty: false }
+  }
+
+  /** The Blender models have loaded (name → geometry): new pieces use them. */
+  setModels(geos) {
+    for (const name in geos) {
+      if (this.kinds[name]) continue
+      this.addKind(name, geos[name], new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true }))
+    }
+  }
+
+  /** What a new piece is drawn as: its own kind if asked for and loaded, a lump for rubble, a sheet for roofing. */
+  kindFor(opts) {
+    const want = opts.kind ?? (opts.dims ? (opts.windborne ? 'sheet' : 'box') : randomLump())
+    return want && this.kinds[want] ? want : 'box'
+  }
+
+  /** A drawing slot for piece `it` in the mesh of its kind (giving back the one it had). */
+  place(it, kind) {
+    if (it.kind) {
+      const old = this.kinds[it.kind]
+      old.mesh.setMatrixAt(it.slot, _m.makeScale(0, 0, 0))
+      old.free.push(it.slot)
+      old.dirty = true
+    }
+    const K = this.kinds[kind]
+    it.kind = kind
+    it.slot = K.free.length ? K.free.pop() : K.used++
+    K.mesh.count = K.used
+  }
+
   /**
    * opts: { dims: [sx,sy,sz] exact size, fragile: shatters on hard impact,
    *         src: id of the building it came from (ignored for roof contact),
-   *         facade: a piece of cladding, glass or parapet shaken off it }
+   *         facade: a piece of cladding, glass or parapet shaken off it,
+   *         kind: what it is drawn as ('shard' for glass; see kindFor) }
    */
   spawn(x, y, z, vx, vy, vz, size, color, opts = {}) {
     let it
-    let i
     if (this.items.length < this.max) {
       it = {}
-      i = this.items.push(it) - 1
+      this.items.push(it)
     } else {
-      i = this.cursor
-      it = this.items[i]
+      // the oldest piece is recycled
+      it = this.items[this.cursor]
       this.cursor = (this.cursor + 1) % this.max
     }
     const d = opts.dims
+    const kind = this.kindFor(opts)
+    // a shard of glass is a thin plate, whatever its size
+    const thin = kind === 'shard' ? 0.06 : 1
     Object.assign(it, {
       x,
       y,
@@ -149,7 +194,7 @@ export class Debris {
       vy,
       vz,
       sx: d ? d[0] : size * (0.6 + Math.random() * 0.8),
-      sy: d ? d[1] : size * (0.3 + Math.random() * 0.5),
+      sy: d ? d[1] : size * (0.3 + Math.random() * 0.5) * thin,
       sz: d ? d[2] : size * (0.6 + Math.random() * 0.8),
       rx: d ? 0 : Math.random() * 6,
       ry: d ? 0 : Math.random() * 6,
@@ -175,16 +220,16 @@ export class Debris {
       own: -1,
       burn: opts.burn ?? 0, // seconds it keeps burning
     })
+    this.place(it, kind)
+    const { mesh } = this.kinds[kind]
     _c.set(color)
     if (!d) _c.offsetHSL(0, 0, (Math.random() - 0.5) * 0.15)
-    this.mesh.setColorAt(i, _c)
-    if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true
-    this.mesh.count = this.items.length
+    mesh.setColorAt(it.slot, _c)
+    mesh.instanceColor.needsUpdate = true
     return it
   }
 
   update(dt) {
-    let changed = false
     const steps = Math.min(4, Math.ceil(dt / (1 / 120)))
     const h = dt / steps
     const shatter = []
@@ -272,11 +317,16 @@ export class Debris {
         _s.set(it.sx, it.sy, it.sz)
         _m.compose(_p, _q, _s)
       }
-      this.mesh.setMatrixAt(i, _m)
+      const K = this.kinds[it.kind]
+      K.mesh.setMatrixAt(it.slot, _m)
+      K.dirty = true
       it.dirty = false
-      changed = true
     }
-    if (changed) this.mesh.instanceMatrix.needsUpdate = true
+    for (const K of Object.values(this.kinds))
+      if (K.dirty) {
+        K.mesh.instanceMatrix.needsUpdate = true
+        K.dirty = false
+      }
     for (const it of shatter) this.onShatter?.(it)
   }
 
@@ -301,7 +351,11 @@ export class Debris {
   clear() {
     this.items = []
     this.cursor = 0
-    this.mesh.count = 0
+    for (const K of Object.values(this.kinds)) {
+      K.free.length = 0
+      K.used = 0
+      K.mesh.count = 0
+    }
   }
 }
 
