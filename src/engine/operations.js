@@ -30,6 +30,28 @@ export const CARRY = { ambulance: 2, boat: 4 }
 export const LOAD = { ambulance: 300, boat: 240 }
 export const HANDOVER = { ambulance: 600, boat: 180 }
 
+/**
+ * How urgent an incident is, for the dispatcher: lives at risk first (people
+ * trapped, in a burning building, in danger in the water, casualties waiting),
+ * then how likely a fire is to spread (0–1: burning neighbours close by,
+ * downwind), then the property at stake.
+ */
+export function priority({ lives = 0, spread = 0, value = 0 }) {
+  return 1000 * Math.min(lives, 50) + 100 * Math.min(1, spread) + Math.min(99, value / 1e6)
+}
+
+/**
+ * Hours before crews from neighbouring towns get to the district's edge after
+ * they are called: about an hour when only this district was hit, and up to
+ * three when the neighbours are dealing with the same disaster (regional,
+ * 0–1). Specialist heavy-rescue (USAR) teams from further away take longer
+ * (FEMA task forces mobilise within 6 h, then travel) (verify).
+ */
+export function aidDelay(regional, kind = 'neighbours') {
+  const r = Math.max(0, Math.min(1, regional))
+  return kind === 'usar' ? 8 + 4 * r : 1 + 2 * r
+}
+
 export class Operations {
   /**
    * roads: the run's RoadState. depth: FloodSim.h, or null. hooks, all optional:
@@ -37,6 +59,8 @@ export class Operations {
    *   land(kind, n, dest, from) n people from building `from` delivered to dest (a hospital,
    *                             a shelter), or left at `from` (dest null) when there is nowhere to go
    *   destinations(kind) → [b]  where an ambulance or boat takes its people
+   *   canOperate(t) → bool      whether crews go out at all (not in a typhoon's worst winds)
+   *   canOperate(t) → bool      whether crews can drive at all (not in a typhoon's worst winds)
    */
   constructor(city, roads, { depth = null, hooks = {} } = {}) {
     this.city = city
@@ -103,10 +127,11 @@ export class Operations {
   /**
    * Bring the response up to time t (s). incidents: the simulation's current
    * list; one that has gone (put out, everyone out) is closed and its units sent
-   * on.
+   * on. Then free units are sent to the incidents still short of them.
    */
   update(t, incidents) {
     this.router.setTime(t)
+    const ok = this.hooks.canOperate ? this.hooks.canOperate(t) : true
     // incidents: open the new, close the finished
     const seen = new Set()
     for (const x of incidents) {
@@ -127,6 +152,7 @@ export class Operations {
     this.version = this.roads.version
     for (const u of this.units) this.advance(u, t, rerouted)
     this.time = t
+    if (ok) this.dispatch(t)
   }
 
   // ------------------------------------------------------------------ moving
@@ -321,6 +347,48 @@ export class Operations {
       }
     }
     return best
+  }
+
+  // ---------------------------------------------------------------- dispatch
+
+  /** Free units go to the open incidents still short of them, most urgent first, nearest unit first. */
+  dispatch(t) {
+    const free = this.units.filter((u) => !u.job && !u.lost && (u.state === 'idle' || u.state === 'return' || u.state === 'outside') && (u.state !== 'outside' || u.arrives <= t))
+    if (!free.length) return
+    const list = [...this.incidents.values()].sort((a, b) => b.priority - a.priority)
+    for (const inc of list) {
+      for (const [type, want] of Object.entries(inc.need)) {
+        let have = 0
+        for (const u of inc.units) if (u.type === type) have++
+        while (have < want) {
+          const f = this.router.fieldFrom(MODE[type], inc.b)
+          let best = null
+          let bt = Infinity
+          for (const u of free) {
+            if (u.type !== type || u.job) continue
+            const T = this.eta(u, f)
+            if (T < bt) {
+              bt = T
+              best = u
+            }
+          }
+          if (!best || !this.send(best, inc)) break
+          have++
+        }
+      }
+    }
+  }
+
+  /**
+   * Crews from outside the district: n units of type, ready at the district's
+   * edge from time `at` (s), coming in by whichever road is open and nearest
+   * the job they are given. Once in, they stay to help until the end.
+   */
+  mutualAid(type, n, at, opts = {}) {
+    for (let q = 0; q < n; q++) {
+      const u = this.addUnit(type, null, { aid: true, ...opts })
+      u.arrives = at
+    }
   }
 
   /** For the report: response times and what the response couldn't do. */
