@@ -63,6 +63,14 @@ Each numbered item is one commit.
 
 *Check:* a headless script (in `scripts/`) prints travel times from each station before and after blocking a bridge. A station surrounded by rubble shows as cut off.
 
+✅ **Built (phase 2).** What was built, and what changed from the plan above:
+* **`Router` (`routing.js`)**, one Dijkstra field per source over the 100 × 100 grid (~1–3 ms each). Responders may use any open road cell in either direction, as emergency vehicles do. First-estimate speeds **(verify)**: avenue 13 m/s, street 9, junction 6. Shallow water slows a truck (half speed from 15 cm, a quarter from 30 cm) and stops it at 0.5 m. Fields are cached against `RoadState.version` and, in a flood, rebuilt every 5 minutes of simulation time.
+* **Boats** are towed by road and float wherever the water is 0.5 m deep and no building stands, at 2.5 m/s **(verify)**. One field covers the drive to the water's edge and the boat trip.
+* **Fire heat isn't a routing input.** Engines have to get close to fires, so the "too hot to pass" cells stay a traffic-only effect.
+* **Door cells.** A crew leaves or arrives from the cells around a building's footprint. Some hospitals and stations stand up to 3 cells back across their own lot, so the search widens ring by ring (up to 4) to the first ring with any street in it, open or not. A station whose own streets are shut is still cut off: it can't cut across the next block.
+* **2.2 edges** are road cells where a street runs on off the map: not roads along the edge (counting those gave 109 "exits" instead of 24), not bridge decks. `access()` reports ways out, the share of open streets reachable, and whether outside help can get in. **The mutual-aid delay moves to phase 3**, where the dispatch uses it and its benchmark can be checked.
+* **Results** (`node scripts/routes-check.mjs metropolis 12345`). All streets open: every station reaches the whole district in 2½–3½ minutes and a hospital in under a minute. Every bridge closed: station #80 reaches 23% of the streets and no hospital. After the strongest quake (646 cells closed), all three stations are left in pockets of street and two can't be reached from outside. A flood over the lowest third of the ground: a fire engine can't reach a flooded house that a boat reaches in 4 minutes.
+
 ### Phase 3: units and dispatch (headless)
 
 3.1 **`operations.js`: units and incidents.** Units per station: fire engines, a rescue squad, boats in a flood. Ambulances per hospital. Incidents are made by the sims: a building on fire, a collapse with people trapped, a seriously injured person waiting, people in a flooded building in danger. Unit states: available → turnout → en route (along the route, at road speed) → on scene → returning, or carrying patients. A unit at a station that collapses or floods is lost or stuck.
