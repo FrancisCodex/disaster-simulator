@@ -148,6 +148,14 @@ Each numbered item is one commit.
   * **Pace.** Traffic, people and units all move at the traffic's pace, set by the play speed: 2× at 1 min/s, 3× at 5 min/s, 4× at 15 min/s, 6× at 1 h/s.
   * **Parking.** One vehicle per 10 m stretch of straight, open kerb, across the street from the road's middle. Never in a junction, on rubble or off the road. A unit drives into its spot and keeps it while parked.
   * **Smoke.** Units are drawn solid, so smoke and dust in front of them cover them.
+* **Fleet sized by the city** (`FLEET`, `fleetFor` in `operations.js`, after play-testing; rough figures, verify):
+  * **Engines:** one per station, a second over 600 m² of floor, a third over 1,200 m², up to the city's limit (rural 1). The headquarters, the largest station, keeps two where it can.
+  * **Rescue trucks:** none in a rural town, 1 in a metropolis, 2 in a megacity, at the largest stations.
+  * **Ambulances:** one per 25 hospital beds (at least one), plus a government EMS fleet at the city hall: 4 in a metropolis, 6 in a megacity. A wrecked city hall loses them.
+  * **Result:** rural 1 engine and 1–2 ambulances; metropolis 4–5 engines and 10–12 ambulances; megacity 11–15 engines and 22–29 ambulances. Typhoons keep 2 boats a station.
+  * **Effect:** deaths in the reference quakes barely moved (metropolis Severe 202 → 204, rural Severe 41 → 41, megacity 3,665 → 3,676). Outside help, called at half an hour, sets most of the response.
+  * **Later (phase 6 measures):** more units, bigger stations and hospitals, government EMS posts.
+* **People at 1:100** (`PEOPLE_SCALE` in `math.js`): the simulation keeps its agents, and every count of people shown is ×100. A metropolis shows ~1.1–1.4 million people, a megacity ~5–6 million, a rural town ~90–120 thousand (more than the 25–50 thousand of a real small town: it has ~1,000 simulated people).
 * **Not checked:** the fire going out on screen while the engine is there. Fires go out on the simulation's 60-s steps, so whether it shows depends on the play speed.
 
 ### Phase 5: the player directs the response
