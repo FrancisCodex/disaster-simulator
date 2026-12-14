@@ -385,12 +385,39 @@ export class Game {
     const at = (k) => (k >= 0 ? { x: cellToWorld(k % GRID), z: cellToWorld(Math.floor(k / GRID)) } : null)
     const drawn = new Map((this.world.life.respPoses ?? []).map((p) => [p.id, p]))
     return {
-      incidents: v.incidents.map((i) => ({ key: i.key, kind: i.kind, bid: i.b.id, name: name(i.b), x: i.b.cx, z: i.b.cz, people: i.people, waiting: i.waiting, reached: i.reached, need: i.need, have: i.have })),
+      incidents: v.incidents.map((i) => ({ key: i.key, kind: i.kind, bid: i.b.id, name: name(i.b), x: i.b.cx, z: i.b.cz, people: i.people, waiting: i.waiting, reached: i.reached, need: i.need, have: i.have, hold: i.hold, urgent: i.urgent, types: i.types })),
       units: v.units.map((u) => {
         const p = drawn.get(u.id)
         return { id: u.id, type: u.type, state: u.state, home: name(u.home), aid: u.aid, job: u.job, target: u.target ? name(u.target) : null, eta: u.eta, load: u.load, ...(p ? { x: p.x, z: p.z } : at(u.cell)) }
       }),
     }
+  }
+
+  /** The player sends unit `id` to incident `key` (Operations.assign); a notice says why if it can't go. */
+  assignUnit(id, key) {
+    const ops = (this.run ?? this.quake)?.ops
+    if (!ops || this.phase !== 'sim') return false
+    const u = ops.units[id]
+    const why = ops.assign(u, key)
+    if (why) this.notify(`Can't send it: ${why}.`, 'warn')
+    this.emit()
+    return !why
+  }
+
+  /** The player sends unit `id` back to its base. */
+  recallUnit(id) {
+    const ops = (this.run ?? this.quake)?.ops
+    if (!ops || this.phase !== 'sim') return
+    if (!ops.recall(ops.units[id])) this.notify("Can't recall it now: it is carrying people, or isn't in the district.", 'warn')
+    this.emit()
+  }
+
+  /** Hold incident `key` (no more units sent to it automatically) or make it a priority: patch { hold, urgent }. */
+  setIncidentOrder(key, patch) {
+    const ops = (this.run ?? this.quake)?.ops
+    if (!ops || this.phase !== 'sim') return
+    ops.setOrder(key, patch)
+    this.emit()
   }
 
   /** Point the camera at a spot on the map (the operations panel). */

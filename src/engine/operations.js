@@ -29,6 +29,8 @@ export const CARRY = { ambulance: 2, boat: 4 }
 /** Seconds to load and to hand over at the far end. */
 export const LOAD = { ambulance: 300, boat: 240 }
 export const HANDOVER = { ambulance: 600, boat: 180 }
+/** The kinds of unit that can work an incident of each kind (the player can send any of them, needed or not). */
+export const KIND_TYPES = { fire: ['engine'], rescue: ['squad', 'engine'], casualty: ['ambulance'], flood: ['boat'] }
 
 /**
  * The city's own fleet, by what it has to keep it (real vehicles; rough figures
@@ -122,6 +124,7 @@ export class Operations {
     this.version = -1
     this.stats = { dispatched: 0, responses: [], unreached: 0, lost: 0, aid: 0 }
     this.log = [] // { t, text, level } for the game's feed
+    this.orders = new Map() // incident key → { hold, urgent }: the player's orders, kept while the incident is open
   }
 
   /** A unit of `type` based at building `home` (a station or hospital; null for crews from outside, at the edge). */
@@ -202,12 +205,16 @@ export class Operations {
       inc.priority = x.priority
       inc.people = x.people ?? 0
       if (x.rank) inc.rank = x.rank
+      const o = this.orders.get(x.key)
+      inc.hold = !!o?.hold
+      inc.urgent = !!o?.urgent
     }
     for (const [key, inc] of this.incidents) {
       if (seen.has(key)) continue
       for (const u of [...inc.units]) this.release(u)
       if (inc.first == null) this.stats.unreached++
       this.incidents.delete(key)
+      this.orders.delete(key)
     }
     // the streets changed: units on the move take the new best way
     const rerouted = this.roads.version !== this.version
@@ -446,8 +453,9 @@ export class Operations {
       // an ambulance or boat is no use with nowhere to take people
       if (CARRY[type] && this.hooks.destinations && !this.hooks.destinations(type).length) continue
       // each kind of unit ranks the incidents its own way (inc.rank[type]), else by inc.priority
-      const rank = (inc) => inc.rank?.[type] ?? inc.priority
-      const list = [...this.incidents.values()].filter((inc) => inc.need[type]).sort((a, b) => rank(b) - rank(a))
+      // the player's priority incidents first; held ones get nobody new
+      const rank = (inc) => (inc.urgent ? 1e7 : 0) + (inc.rank?.[type] ?? inc.priority)
+      const list = [...this.incidents.values()].filter((inc) => inc.need[type] && !inc.hold).sort((a, b) => rank(b) - rank(a))
       let left = free.filter((u) => u.type === type)
       for (const inc of list) {
         if (!left.length) break
@@ -472,6 +480,56 @@ export class Operations {
     }
   }
 
+  // ------------------------------------------------------- the player's orders
+
+  /** Hold an incident (no more units sent by the dispatcher) or make it a priority: patch { hold, urgent }. */
+  setOrder(key, patch) {
+    const inc = this.incidents.get(key)
+    if (!inc) return false
+    const o = { ...(this.orders.get(key) ?? {}), ...patch }
+    this.orders.set(key, o)
+    inc.hold = !!o.hold
+    inc.urgent = !!o.urgent
+    return true
+  }
+
+  /**
+   * The player sends unit u to incident `key` now, whatever it was doing (it
+   * stops other work, but finishes a trip with people on board). Auto-dispatch
+   * then leaves it there. Returns '' when sent, or why it couldn't go.
+   */
+  assign(u, key) {
+    const inc = this.incidents.get(key)
+    if (!inc) return 'that incident is over'
+    if (!u || u.lost) return 'that unit is out of action'
+    if (u.state === 'outside' && !(u.arrives <= this.time)) return 'it has not reached the district yet'
+    if (u.load > 0) return 'it is carrying people: it goes once they are handed over'
+    const ok = KIND_TYPES[inc.kind] ?? Object.keys(inc.need)
+    if (!ok.includes(u.type)) return `a ${u.type} can't help there`
+    if (u.job === inc) return ''
+    const prev = u.job
+    const state = u.state
+    if (u.state === 'onscene' || u.state === 'loading') u.state = 'idle' // leaves where it was working
+    if (!this.send(u, inc)) {
+      u.state = state
+      if (prev && u.job == null) {
+        u.job = prev
+        prev.units.add(u)
+      }
+      return 'no way there on the open streets'
+    }
+    u.manual = true
+    return ''
+  }
+
+  /** The player sends unit u back to its base (it finishes a trip with people on board first). */
+  recall(u) {
+    if (!u || u.lost || u.state === 'outside' || u.load > 0) return false
+    if (u.state === 'onscene') u.state = 'idle'
+    this.release(u)
+    return true
+  }
+
   /**
    * Crews from outside the district: n units of type, ready at the district's
    * edge from time `at` (s), coming in by whichever road is open and nearest
@@ -494,9 +552,9 @@ export class Operations {
       .map((inc) => {
         const have = {}
         for (const u of inc.units) have[u.type] = (have[u.type] ?? 0) + 1
-        return { key: inc.key, kind: inc.kind, b: inc.b, people: inc.people ?? 0, opened: inc.opened, waiting: t - inc.opened, reached: inc.first != null, need: inc.need, have, priority: inc.priority }
+        return { key: inc.key, kind: inc.kind, b: inc.b, people: inc.people ?? 0, opened: inc.opened, waiting: t - inc.opened, reached: inc.first != null, need: inc.need, have, priority: inc.priority, hold: !!inc.hold, urgent: !!inc.urgent, types: KIND_TYPES[inc.kind] ?? Object.keys(inc.need) }
       })
-      .sort((a, b) => b.priority - a.priority)
+      .sort((a, b) => b.urgent - a.urgent || b.priority - a.priority)
     const units = this.units.map((u) => ({ id: u.id, type: u.type, state: u.state, home: u.home, aid: u.aid, job: u.job?.key ?? null, target: u.target ?? null, eta: u.until > t && u.until < Infinity ? u.until - t : null, cell: u.route ? this.cellAt(u, t) : u.cell, load: u.load }))
     return { incidents, units }
   }
