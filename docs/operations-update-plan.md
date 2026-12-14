@@ -168,6 +168,23 @@ Each numbered item is one commit.
 
 *Check:* sending a unit by hand overrides auto-dispatch; clearing a road reopens the shorter route.
 
+✅ **Built (phase 5).** What was built, and what changed from the plan above:
+
+- **Response panel** (`src/ui/OpsPanel.jsx`; a 🚒 Response button on the desktop, a Response tab on phones). Incidents are listed most urgent first, with the people involved (at the 1:100 people scale), how long they have waited, and units there against units needed. Units show their state, base, destination and time to arrival. Clicking an incident moves the camera to it and selects its building; clicking a unit moves the camera to its vehicle. Blocked roads have their own tab, so a big quake's dozens of clearing jobs don't bury the calls. The data comes from `Operations.view()` through `game.opsView()` in the snapshot.
+- **Player orders** (`Operations.setOrder`, `assign`, `recall`). Press **Send** on a unit, then **Send here** on an incident. Only incidents the unit can help at offer it, so there are no ambulances at fires. A unit carrying people finishes the trip first, and one sent by hand stays where it was sent. **Hold** stops the dispatcher sending more units; **Priority** serves the incident before all the others. Orders last while the incident is open. **Recall** sends a unit home.
+- **Road crews.** Instead of a "loader or chainsaw crew", each fire station keeps one public-works tipper truck with a dozer blade (a new Blender model, `crew.glb`), whose crew does both jobs.
+  - **Jobs.** Closed cells are grouped, as they close, into clearing jobs of up to 6 neighbouring cells, so progress stays with a job. The dispatcher ranks them: first a job at a station's, hospital's or shelter's doors; then jobs near incidents with people waiting, or whose units were cut off; then the rest.
+  - **Clearing.** A crew drives only on open streets (its loader can't climb rubble) and works from the open end. Rubble and landslide debris are pushed aside to leave one lane, so the street stays narrowed (single file, 40% speed). Trees and poles are cleared away. Bridges can't be cleared.
+  - **Rates** (`CLEAR_HOURS`, estimates, **verify**). Tree or pole: 4 h a cell, about 6 a day as phase 5b found. Rubble: 8 h a cell. Landslide: 12 h a cell. No published per-crew rates were found. Japan opened one lane on its coastal routes from the day after the 2011 quake, and clearing in the first 24–72 h is the usual goal.
+- *Checks* (`scripts/orders-check.mjs`, `scripts/clearing-check.mjs`):
+  - **Sending by hand.** An engine sent by hand to another collapse is still there 5 minutes later. An ambulance with patients aboard is refused, and so is an ambulance sent to a fire.
+  - **Hold.** Over 6 hours, a held collapse got 0 new units; without the hold it got 4.
+  - **Priority.** The lowest-ranked collapse, made a priority, got its first engine at 2 h 18; without the order it got none.
+  - **Clearing.** Three cells of rubble across a street turned a 4 s drive into a 51 s detour. A crew opened them in 24.3 h, and the drive is now 9 s through one lane.
+- **What the crews change** (ops-check, 24 h, before → after):
+  - Deaths: Major 46 → 46; Severe 204 → 203; seed 777 290 → 290; rural 21 and 41, unchanged; megacity 3,676 → 3,678; typhoons unchanged.
+  - Why so little: in the Severe metropolis quake (235 closed cells), 3 crews open about 6 cells in the first day. That is realistic for one crew per station. Where the player sends them is the decision that matters, and more crews belong in phase 6 as a preparation.
+
 ### Phase 6: preparing the response
 
 6.1 **Preparation tools.** Extra engines or boats for a station, a rescue squad trained for collapsed buildings (USAR), backup water for firefighting (tanks, in the spirit of the quake's `waterOk`), a staging point you can place. Each with a cost, as with the other upgrades.
