@@ -125,6 +125,23 @@ export function smoothstep(a, b, x) {
 export function fmtInt(n) {
   return Math.round(n).toLocaleString('en-US')
 }
+
+/**
+ * Each simulated person stands for this many real people. The simulation keeps
+ * its agents; every count of people shown to the player is scaled by it.
+ */
+export const PEOPLE_SCALE = 100
+/** People the simulation counts as n, in real people. */
+export const people = (n) => n * PEOPLE_SCALE
+/** A count of people, as shown: scaled to real people and rounded. */
+export function fmtPeople(n) {
+  return fmtInt(n * PEOPLE_SCALE)
+}
+/** An estimated count of people: "~1,200", or "<1" when it rounds to nobody. */
+export function approxPeople(n) {
+  const v = Math.round(n * PEOPLE_SCALE)
+  return v < 1 ? '<1' : `~${fmtInt(v)}`
+}
 export function fmtMoney(m) {
   if (Math.abs(m) >= 1000) return `$${(m / 1000).toFixed(2)}B`
   if (Math.abs(m) >= 10) return `$${m.toFixed(0)}M`

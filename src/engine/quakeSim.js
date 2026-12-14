@@ -9,11 +9,31 @@ import { GRID, CELL, CONSTRUCTION, FRAGILITY_BETA, QUAKE_CASUALTY, QUAKE_CASUALT
 import { occupancyAt, idx } from './cityGen.js'
 import { GroundFailure } from './groundFailure.js'
 import { FireSim } from './fireSim.js'
+import { RoadState } from './roadState.js'
+import { Operations, priority, aidDelay, fleetFor, USAR_RATE } from './operations.js'
 import { normCdf, clamp } from './math.js'
 import { sourceParams, faultGeometry, siteDistances, rockPga, siteFactor, gmpeFor, MECHANISMS, SOIL_VS30 } from './quakePhysics.js'
 
 /** World position (m) → district coordinates (km) used by the fault geometry. */
 const km = (m) => m / 1000
+
+// ---- the response (see operations.js); first estimates, tuned in docs/operations-update-plan.md §3.5
+/** People an hour a rescue squad gets out of a collapsed building, or of a damaged one still standing (verify). */
+const SQUAD_RATE = { collapsed: 2.5, damaged: 5 }
+/** The share of the water lost with broken mains that emergency tanks and cisterns (Tokyo, San Francisco) make up (verify). */
+const WATER_TANKS = 0.7
+/** Hours a staging point saves crews from outside: they report there, instead of finding the city's command first (verify). */
+export const STAGING_SAVES = 0.5
+/** An engine crew helping at a collapse works at this share of a squad's rate. */
+const ENGINE_RESCUE = 0.5
+/** Chance an hour that one engine crew puts out the fire it is fighting (with full water pressure). */
+const ENGINE_EXT = 0.5
+/**
+ * Share an hour of the critically injured that neighbours and passers-by take
+ * to hospital themselves: by car where a working hospital can be reached by
+ * road, else carried on foot over the rubble.
+ */
+const SELF_TRANSPORT = { car: 0.4, foot: 0.15 }
 
 /** Median rock PGA (g) at world position (x, z) in metres for an event with geometry. */
 export function rockPgaAt(ev, x, z) {
@@ -209,12 +229,20 @@ export const compass = (az) => DIRS[(Math.round(((Math.atan2(Math.cos(az), -Math
 export const quakeAzimuth = (ev, randomAz) => (ev.bearing == null ? randomAz : Math.atan2(-Math.cos((ev.bearing * Math.PI) / 180), Math.sin((ev.bearing * Math.PI) / 180)))
 
 export class QuakeSim {
-  constructor(city, level, { warning = false, gasShutoff = false, startHour = 8, rng }) {
+  /**
+   * seed: the run's seed (only the street closures draw from it, so the main random stream is untouched).
+   * response: what the player prepared for the response (the Response upgrades): { engines, crews: more
+   * per station; usar: squads trained for collapses; tanks: emergency water for firefighting; staging:
+   * the cell of a staging point for crews from outside, or -1 }.
+   */
+  constructor(city, level, { warning = false, gasShutoff = false, startHour = 8, rng, seed = 0, response = {} }) {
     this.city = city
+    this.roads = new RoadState(city, (seed ^ 0x68e31da4) >>> 0) // streets closed by rubble, landslides and bridges
     this.level = level
     this.rng = rng
     this.warning = warning
     this.gasShutoff = gasShutoff
+    this.response = response
     this.time = 0
     this.mainTime = 25
     this.mainDone = false
@@ -245,6 +273,7 @@ export class QuakeSim {
         dead: 0,
         trapped: 0,
         crit: 0,
+        waitCrit: 0, // critically injured still at the building, waiting to be taken to hospital
         minor: 0,
         burning: 0,
         burnt: false,
@@ -258,15 +287,20 @@ export class QuakeSim {
     this.lateCollapses = 0 // stood through the main shock, fell later
     this.leaning = 0
     this.weakLogged = 0
-    this.untreated = 0
+    this.untreated = 0 // critically injured not yet in a hospital bed: at the scene, or waiting at the hospital
+    this.atHospital = 0 // brought in, waiting for a bed
     this.treated = 0
     this.rescued = 0
+    this.crewRescued = 0 // of them, dug out by the response's squads and engine crews
+    this.carried = 0 // critically injured taken to hospital by ambulance
     this.bedsUsed = 0
     this.deathsByCause = { collapse: 0, damage: 0, trapped: 0, injuries: 0, fire: 0 }
     this.deathsByClass = {}
     this.waterOk = 1
     this.fires = 0
     this.fire = new FireSim(city, rng)
+    this.ops = null // the emergency response, from the main shock (setupOps)
+    this.mainPga = 0
   }
 
   log(text, level = 'info') {
@@ -286,9 +320,14 @@ export class QuakeSim {
         `M${m.M.toFixed(1)} ${mech} earthquake${m.title ? ` (${m.title})` : ''} — epicentre ${m.dist.toFixed(0)} km ${compass(m.az)}, ${m.depth} km deep. A ${m.src.L.toFixed(0)} km × ${m.src.W.toFixed(0)} km rupture slipped ~${m.src.slip.toFixed(1)} m, passing ${r.rjb.toFixed(0)} km from the city. Ground shaking ≈ ${r.pga.toFixed(2)} g for ~${Math.round(shakingDuration(m.M))} s.`,
         'bad',
       )
-      if (r.pga > 0.4) {
-        this.waterOk = 0.5
-        this.log('Water mains ruptured — fire-fighting pressure reduced by half.', 'warn')
+      this.mainPga = r.pga
+      this.setupOps()
+      // broken water mains: pressure falls off from 0.2 g to half at 0.4 g and above; tanks and cisterns make up most of it
+      const lost = 0.5 * clamp((r.pga - 0.2) / 0.2, 0, 1)
+      if (lost >= 0.05) {
+        this.waterOk = 1 - lost * (this.response.tanks ? 1 - WATER_TANKS : 1)
+        const pct = Math.round(lost * 100)
+        this.log(this.response.tanks ? `Water mains broken — engines are drawing on the emergency water tanks (${Math.round(this.waterOk * 100)}% of normal).` : lost >= 0.5 ? 'Water mains ruptured — fire-fighting pressure reduced by half.' : `Water mains broken in places — fire-fighting pressure down ${pct}%.`, 'warn')
       }
       this.reportShock(r)
       this.reportGround(r.ground)
@@ -432,6 +471,7 @@ export class QuakeSim {
         spans[m].ds = newDs
         spans[m].collapsed = collapse
         if (collapse) spans[m].dropAt = dropAt
+        if (newDs >= 3) this.roads.closeBridge(spans[m])
         changed.push(m)
       }
       const sp = spans[grp.spans[0]]
@@ -482,6 +522,7 @@ export class QuakeSim {
     for (let k = 0; k < field.length; k++) if (!field[k]) field[k] = surfacePga(k) // river channel
     vis.field = field
     vis.bridges = this.bridgeShock(shock, field)
+    for (const sl of g.slides) this.roads.closeSlide(sl)
     const buried = this.slideTargets(g.slides)
     // how fast the ground shakes, on each kind of soil
     const rjb0 = siteDistances(shock.geo, 0, 0).rjb
@@ -645,6 +686,7 @@ export class QuakeSim {
     s.minor += minor
     this.untreated += crit
     s.crit += crit
+    s.waitCrit += crit
     this.addDeaths(b, s, dead, collapsed ? 'collapse' : 'damage')
   }
 
@@ -741,6 +783,7 @@ export class QuakeSim {
 
   /** A building came down: if it was burning, its burning debris is flung around it. */
   onCollapse(b, s) {
+    this.roads.rubbleAround(b)
     if (!s.burning || s.fireI < 0.2) return
     this.fire.collapseBrands(b, this.st, (o, os) => this.ignite(o, os, 'debris'))
   }
@@ -756,59 +799,96 @@ export class QuakeSim {
     const hoursSince = Math.max(0, (this.time - this.mainTime) / 3600)
 
     // ---- facilities
-    const stations = []
     let hospThroughput = 0
     let beds = 0
     for (const b of city.buildings) {
-      if (b.removed) continue
-      if (b.type === 'fire') {
-        const f = this.facilityFactor(b)
-        if (f > 0) stations.push({ b, f })
-      } else if (b.type === 'hospital') {
+      if (b.removed || b.type !== 'hospital') continue
+      {
         const f = this.facilityFactor(b)
         hospThroughput += 25 * f
         beds += b.beds * 0.6 * f
       }
     }
 
-    // ---- trapped victims: survival declines with time, rescue pulls them out
+    // ---- the response: incidents to the dispatcher, units out on the streets
+    const ops = this.ops
+    if (ops) {
+      for (const b of city.buildings) {
+        if ((b.type !== 'fire' && b.type !== 'hospital') || b.removed) continue
+        const s = this.st.get(b.id)
+        if (!s || s.opsLost || this.facilityFactor(b) > 0) continue
+        s.opsLost = true
+        const n = ops.baseLost(b)
+        if (n) this.log(`${n} ${b.type === 'fire' ? 'fire & rescue unit' : 'ambulance'}${n > 1 ? 's were' : ' was'} lost with the ${b.type === 'fire' ? 'station' : 'hospital'}.`, 'bad')
+      }
+      if (!this.aidCalled && hoursSince >= 0.5) this.callAid()
+      ops.update(this.time, this.incidents())
+    }
+
+    // ---- trapped victims: survival declines with time; neighbours dig people
+    // out everywhere, rescue squads (and engine crews helping) collapse by collapse
     let totalTrapped = 0
     for (const s of this.st.values()) totalTrapped += s.trapped
     if (totalTrapped > 0.01) {
       const community = totalTrapped * (hoursSince < 12 ? 0.05 : 0.015)
-      let usar = 0
-      for (const st of stations) usar += 6 * st.f
-      let rescueCap = (community + usar) * dtH
+      const frac = Math.min(1, (community * dtH) / totalTrapped)
       const lambda = Math.min(0.12, 0.015 + 0.0012 * hoursSince)
-      const frac = Math.min(1, rescueCap / totalTrapped)
       for (const [id, s] of this.st) {
         if (s.trapped <= 0) continue
         const b = city.byId.get(id)
         const die = s.trapped * (1 - Math.exp(-lambda * dtH))
         s.trapped -= die
         this.addDeaths(b, s, die, 'trapped')
-        const res = s.trapped * frac
+        let res = s.trapped * frac
+        if (ops) {
+          const c = ops.crews(`rescue:${id}`)
+          const crews = (c.squad ?? 0) + ENGINE_RESCUE * (c.engine ?? 0)
+          if (crews > 0) {
+            const byCrews = Math.min(s.trapped - res, crews * (s.collapsed ? SQUAD_RATE.collapsed : SQUAD_RATE.damaged) * dtH)
+            res += byCrews
+            this.crewRescued += byCrews
+          }
+        }
         s.trapped -= res
         this.rescued += res
-        this.untreated += res * 0.4
         s.crit += res * 0.4
+        s.waitCrit += res * 0.4
         s.minor += res * 0.6
       }
     }
 
-    // ---- critically injured: hospital surge capacity
-    if (this.untreated > 0.01) {
+    // ---- critically injured: carried to hospital by ambulance, or by
+    // neighbours and passing cars where a working hospital can be reached;
+    // the hospitals take them in as fast as their staff and beds allow
+    const reachable = ops ? this.hospitalReach() : null
+    let waiting = 0
+    const lamScene = hoursSince < 6 ? 0.02 : 0.045
+    for (const [id, s] of this.st) {
+      if (s.waitCrit <= 1e-6) continue
+      const b = city.byId.get(id)
+      const die = s.waitCrit * (1 - Math.exp(-lamScene * dtH))
+      s.waitCrit -= die
+      this.addDeathsGlobal(die)
+      if (reachable && hospThroughput > 0) {
+        const go = s.waitCrit * (1 - Math.exp(-(reachable(b) ? SELF_TRANSPORT.car : SELF_TRANSPORT.foot) * dtH))
+        s.waitCrit -= go
+        this.atHospital += go
+      }
+      waiting += s.waitCrit
+    }
+    if (this.atHospital > 0.01) {
       const room = Math.max(0, beds - this.bedsUsed)
-      const admit = Math.min(this.untreated, hospThroughput * dtH, room)
-      this.untreated -= admit
+      const admit = Math.min(this.atHospital, hospThroughput * dtH, room)
+      this.atHospital -= admit
       this.treated += admit
       this.bedsUsed += admit
       this.addDeathsGlobal(admit * 0.03)
-      const lam = hoursSince < 6 ? 0.02 : 0.045
-      const die = this.untreated * (1 - Math.exp(-lam * dtH))
-      this.untreated -= die
+      // triaged at the door: they die more slowly than those still lying out
+      const die = this.atHospital * (1 - Math.exp(-0.75 * lamScene * dtH))
+      this.atHospital -= die
       this.addDeathsGlobal(die)
     }
+    this.untreated = waiting + this.atHospital
 
     // ---- ground: excess pore pressure bleeds away between shocks
     this.ground.update(dtH)
@@ -835,10 +915,9 @@ export class QuakeSim {
 
     // ---- fires: burn, spread by radiant heat, embers and burning trees, burn out
     const ext = (b) => {
-      // firefighting from the stations still able to respond (until crews are modelled on the map)
-      let inRange = 0
-      for (const st of stations) if (Math.hypot(st.b.x - b.x, st.b.y - b.y) < 50) inRange += st.f
-      return Math.min(0.85, 0.3 * Math.min(inRange, 2.5) * this.waterOk)
+      // only engine crews at the fire put it out, the more of them the faster, as far as the water lets them
+      const n = ops ? ops.crews(`fire:${b.id}`).engine ?? 0 : 0
+      return Math.min(0.85, ENGINE_EXT * Math.min(n, 3) * this.waterOk)
     }
     const wasBurning = new Set()
     for (const [id, s] of this.st) if (s.burning) wasBurning.add(id)
@@ -869,6 +948,131 @@ export class QuakeSim {
     }
   }
 
+
+  /**
+   * The emergency response, as it stands after the main shock: per fire
+   * station two engines and a rescue squad, per hospital ambulances by its
+   * size. Units in a station or hospital the shock wrecked are lost with it;
+   * one engine in a heavily damaged station is trapped in its bay.
+   */
+  setupOps() {
+    const { city } = this
+    const R = this.response
+    const ops = (this.ops = new Operations(city, this.roads, {
+      staging: R.staging ?? -1,
+      hooks: {
+        board: (kind, b, max) => {
+          const s = this.st.get(b.id)
+          const n = Math.min(max, s?.waitCrit ?? 0)
+          if (s) s.waitCrit -= n
+          return n
+        },
+        land: (kind, n, dest, from) => {
+          if (dest) this.carried += n
+          if (dest) this.atHospital += n
+          else if (from) this.st.get(from.id).waitCrit += n
+        },
+        destinations: () => city.buildings.filter((b) => b.type === 'hospital' && !b.removed && this.facilityFactor(b) > 0),
+      },
+    }))
+    let lost = 0
+    // the city's fleet, by the stations, hospitals and EMS it keeps (FLEET)
+    const byBase = new Map()
+    for (const [b, type] of fleetFor(city, undefined, R)) {
+      if (!byBase.has(b)) byBase.set(b, [])
+      byBase.get(b).push(ops.addUnit(type, b, { rate: type === 'squad' && R.usar ? USAR_RATE : 1 }))
+    }
+    for (const [b, units] of byBase) {
+      const f = b.type === 'fire' || b.type === 'hospital' ? this.facilityFactor(b) : 1
+      if (b.type !== 'fire' && b.type !== 'hospital') {
+        // the city hall's ambulances are lost only if the building is wrecked
+        if (!this.st.get(b.id)?.collapsed) continue
+      }
+      const out = f === 0 || b.type === 'civic' ? units : f < 1 ? units.slice(0, 1) : []
+      for (const u of out) ops.loseUnit(u)
+      lost += out.length
+      if (f === 0) this.st.get(b.id).opsLost = true
+    }
+    if (lost) this.log(`${lost} emergency vehicle${lost > 1 ? 's are' : ' is'} trapped in damaged stations and hospitals.`, 'bad')
+  }
+
+  /**
+   * Half an hour after the main shock the city knows how bad it is and calls
+   * for help: engines, ambulances and rescue squads from neighbouring towns,
+   * sized to the fires, collapses and casualties, and for a big collapse toll
+   * a heavy-rescue (USAR) team later. The harder the region was shaken, the
+   * longer the neighbours take (they have their own damage).
+   */
+  callAid() {
+    this.aidCalled = true
+    let fires = 0
+    let collapses = 0
+    let trapped = 0
+    let waiting = 0
+    for (const s of this.st.values()) {
+      if (s.burning) fires++
+      if (s.trapped >= 0.5) collapses++
+      trapped += s.trapped
+      waiting += s.waitCrit
+    }
+    const engines = Math.min(12, Math.ceil(fires / 2))
+    const squads = Math.min(4, Math.ceil(collapses / 6))
+    const ambulances = Math.min(8, Math.ceil(waiting / 6))
+    if (engines + squads + ambulances === 0) return
+    const regional = clamp((this.mainPga - 0.1) / 0.4, 0, 1)
+    // a staging point set up beforehand: crews from outside know where to report and are sent on from there
+    const staged = (this.response.staging ?? -1) >= 0
+    const at = this.time + Math.max(0.5, aidDelay(regional) - (staged ? STAGING_SAVES : 0)) * 3600
+    this.ops.mutualAid('engine', engines, at)
+    this.ops.mutualAid('squad', squads, at)
+    this.ops.mutualAid('ambulance', ambulances, at)
+    const parts = [[engines, 'engine'], [squads, 'rescue squad'], [ambulances, 'ambulance']].filter(([n]) => n).map(([n, w]) => `${n} ${w}${n > 1 ? 's' : ''}`)
+    this.log(`Help called from neighbouring towns: ${parts.join(', ')}, expected in about ${Math.round((at - this.time) / 360) / 10} h.`, 'info')
+    if (trapped >= 20) {
+      const t2 = this.time + (aidDelay(regional, 'usar') - (staged ? STAGING_SAVES : 0)) * 3600
+      this.ops.mutualAid('squad', 2, t2, { rate: 2 })
+      this.log(`A heavy urban search-and-rescue team has been requested; it should arrive in about ${Math.round((t2 - this.time) / 3600)} h.`, 'info')
+    }
+  }
+
+  /** What needs a crew now, for the dispatcher: fires, collapses with people trapped, casualties waiting. */
+  incidents() {
+    const out = []
+    for (const b of this.city.buildings) {
+      const s = this.st.get(b.id)
+      if (!s || b.removed) continue
+      if (s.burning) {
+        const big = b.floors >= 6 || s.fireI > 0.6
+        out.push({ key: `fire:${b.id}`, kind: 'fire', b, people: s.present + s.trapped, need: { engine: big ? 2 : 1 }, priority: priority({ lives: s.present + s.trapped, spread: s.fireI, value: b.value }) })
+      }
+      // a big collapse takes several squads; engine crews help dig people out when there is no fire for them to fight
+      if (s.trapped >= 0.5 && !s.burning) out.push({ key: `rescue:${b.id}`, kind: 'rescue', b, people: s.trapped, need: { squad: Math.min(4, Math.ceil(s.trapped / 8)), ...(s.trapped >= 2 ? { engine: Math.min(3, Math.ceil(s.trapped / 10)) } : {}) }, priority: priority({ lives: s.trapped }), rank: { engine: -100 + Math.min(s.trapped, 50) } })
+      if (s.waitCrit >= 0.5) out.push({ key: `casualty:${b.id}`, kind: 'casualty', b, people: s.waitCrit, need: { ambulance: Math.min(3, Math.ceil(s.waitCrit / 2)) }, priority: priority({ lives: s.waitCrit }) - 500 })
+    }
+    return out
+  }
+
+  /** Can people at building b get to a working hospital by road? (worked out once per change in the streets or hospitals) */
+  hospitalReach() {
+    const ops = this.ops
+    const hosp = this.city.buildings.filter((b) => b.type === 'hospital' && !b.removed && this.facilityFactor(b) > 0)
+    const key = `${this.roads.version}:${hosp.map((b) => b.id).join(',')}`
+    if (this.reachKey !== key) {
+      this.reachKey = key
+      const R = ops.router
+      const doors = hosp.flatMap((b) => R.doorCells('road', b))
+      const f = doors.length ? R.field('road', doors, `hosp:${key}`) : null
+      this.reachMemo = new Map()
+      this.reachField = f
+    }
+    const f = this.reachField
+    if (!f) return () => false
+    return (b) => {
+      let r = this.reachMemo.get(b.id)
+      if (r == null) this.reachMemo.set(b.id, (r = ops.router.toBuilding(f, b).time < Infinity))
+      return r
+    }
+  }
 
   addDeathsGlobal(n) {
     if (n <= 0) return
@@ -914,6 +1118,7 @@ export class QuakeSim {
       trapped,
       injured: minor + crit,
       critUntreated: this.untreated,
+      atHospital: this.atHospital,
       treated: this.treated,
       rescued: this.rescued,
       damaged,

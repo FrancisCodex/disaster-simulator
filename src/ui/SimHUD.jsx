@@ -2,9 +2,10 @@ import { SPEEDS } from '../engine/config.js'
 import { useMemo, useState } from 'react'
 import { Stat, BuildingPanel, Sheet } from './common.jsx'
 import { useIsMobile } from './useIsMobile.js'
-import { fmtInt, fmtMoney } from '../engine/math.js'
+import { fmtInt, fmtMoney, fmtPeople } from '../engine/math.js'
 import { SignalChip } from './TyphoonScenario.jsx'
 import LensPanel from './LensPanel.jsx'
+import OpsPanel from './OpsPanel.jsx'
 import { buildFeed } from './news.js'
 import { NewsFeed, Ticker } from './NewsFeed.jsx'
 import { ReplayBar, Timeline, LiveChip } from './ReplayBar.jsx'
@@ -214,7 +215,7 @@ function Situation({ s }) {
         {flood.sea && <SeaNow sea={flood.sea} />}
         {s.sim.shelters && (s.sim.shelters.cap > 0 || s.sim.shelters.sheltered > 0) && (
           <div className="mt-1 text-xs text-slate-400">
-            ⛺ {fmtInt(s.sim.shelters.sheltered)} in shelters of {fmtInt(s.sim.shelters.cap)} places
+            ⛺ {fmtPeople(s.sim.shelters.sheltered)} in shelters of {fmtPeople(s.sim.shelters.cap)} places
             {s.sim.shelters.crowded && <span className="text-orange-300"> · overcrowded</span>}
           </div>
         )}
@@ -281,19 +282,19 @@ function StatGrid({ s }) {
   return (
     <>
     <div className="grid grid-cols-2 gap-1.5">
-      <Stat label="Deaths" value={fmtInt(T.dead)} tone={T.dead >= 1 ? 'text-red-400' : 'text-white'} sub={`of ${fmtInt(s.sim.population)}`} />
-      <Stat label="Injured" value={fmtInt(T.injured)} tone="text-amber-300" />
+      <Stat label="Deaths" value={fmtPeople(T.dead)} tone={T.dead >= 1 ? 'text-red-400' : 'text-white'} sub={`of ${fmtPeople(s.sim.population)}`} />
+      <Stat label="Injured" value={fmtPeople(T.injured)} tone="text-amber-300" />
       {quake ? (
         <>
-          <Stat label="Trapped" value={fmtInt(T.trapped)} tone={T.trapped >= 1 ? 'text-orange-300' : 'text-white'} sub={`${fmtInt(T.rescued)} rescued`} />
-          <Stat label="Awaiting care" value={fmtInt(T.critUntreated)} tone={T.critUntreated >= 1 ? 'text-orange-300' : 'text-white'} sub={`${fmtInt(T.treated)} treated`} />
+          <Stat label="Trapped" value={fmtPeople(T.trapped)} tone={T.trapped >= 1 ? 'text-orange-300' : 'text-white'} sub={`${fmtPeople(T.rescued)} rescued`} />
+          <Stat label="Awaiting care" value={fmtPeople(T.critUntreated)} tone={T.critUntreated >= 1 ? 'text-orange-300' : 'text-white'} sub={`${fmtPeople(T.treated)} treated`} />
           <Stat label="Damaged" value={fmtInt(T.damaged)} sub={`${fmtInt(T.destroyed)} destroyed`} />
           <Stat label="Burning" value={fmtInt(T.burning)} tone={T.burning ? 'text-orange-400' : 'text-white'} />
         </>
       ) : (
         <>
-          <Stat label="In danger" value={fmtInt(T.atRisk)} tone={T.atRisk >= 1 ? 'text-orange-300' : 'text-white'} sub="water > 0.5 m inside" />
-          <Stat label="Evacuated" value={fmtInt(T.evacuated)} tone="text-sky-300" sub={`${fmtInt(T.rescued)} by boat`} />
+          <Stat label="In danger" value={fmtPeople(T.atRisk)} tone={T.atRisk >= 1 ? 'text-orange-300' : 'text-white'} sub="water > 0.5 m inside" />
+          <Stat label="Evacuated" value={fmtPeople(T.evacuated)} tone="text-sky-300" sub={`${fmtPeople(T.rescued)} by boat`} />
           <Stat label="Flooded" value={fmtInt(T.flooded)} sub="buildings" />
           <Stat label="Destroyed" value={fmtInt(T.destroyed)} />
         </>
@@ -337,6 +338,7 @@ function DesktopSim({ s, view, game, replay, feed }) {
   const startHour = s.settings.startHour
   const [lenses, setLenses] = useState(false)
   const [feedOpen, setFeedOpen] = useState(readFeedOpen)
+  const [opsOpen, setOpsOpen] = useState(false)
   const lensOn = (sim.lens ?? 'city') !== 'city'
   // the button is the on/off switch: on opens the panel on the flood depth lens, off returns to the plain city
   const toggleLenses = () => {
@@ -380,7 +382,8 @@ function DesktopSim({ s, view, game, replay, feed }) {
 
       {/* middle: lenses on top; the feed, the ticker and the replay bar docked at the bottom */}
       <div className={`pointer-events-none absolute top-3 bottom-3 left-[17.5rem] flex flex-col justify-between gap-2 ${s.selected ? 'right-[21.5rem]' : 'right-3'}`}>
-        <div className="scroll-thin pointer-events-auto min-h-0 w-72 overflow-y-auto">
+        <div className="scroll-thin pointer-events-auto min-h-0 w-72 space-y-2 overflow-y-auto">
+          {opsOpen && sim.ops && <OpsPanel s={s} game={game} onClose={() => setOpsOpen(false)} />}
           {(lenses || lensOn) && !quake && (
             <LensPanel
               s={s}
@@ -400,6 +403,11 @@ function DesktopSim({ s, view, game, replay, feed }) {
           )}
           <Ticker items={feed} startHour={startHour} open={feedOpen} onToggle={toggleFeed} />
           <ReplayBar s={s} game={game} replay={replay}>
+            {sim.ops && (
+              <button onClick={() => setOpsOpen(!opsOpen)} title="Incidents and units" className={`rounded-md px-3 py-1.5 text-sm ${opsOpen ? 'bg-red-500/25 text-red-100 ring-1 ring-red-400' : 'text-slate-300 hover:bg-slate-700/60'}`}>
+                🚒 Response
+              </button>
+            )}
             {quake ? (
               <button onClick={() => game.toggleOverlay()} className={`rounded-md px-3 py-1.5 text-sm ${s.overlay ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400' : 'text-slate-300 hover:bg-slate-700/60'}`}>
                 Integrity view
@@ -472,9 +480,9 @@ function MobileSim({ s, view, game, replay, feed }) {
           )}
         </div>
         <div className="panel pointer-events-auto mt-1.5 grid grid-cols-4 gap-1 px-2 py-1.5 text-center">
-          <Mini label="Deaths" value={fmtInt(T.dead)} tone={T.dead >= 1 ? 'text-red-400' : 'text-white'} />
-          <Mini label="Injured" value={fmtInt(T.injured)} tone="text-amber-300" />
-          {quake ? <Mini label="Trapped" value={fmtInt(T.trapped)} tone={T.trapped >= 1 ? 'text-orange-300' : 'text-white'} /> : <Mini label="In danger" value={fmtInt(T.atRisk)} tone={T.atRisk >= 1 ? 'text-orange-300' : 'text-white'} />}
+          <Mini label="Deaths" value={fmtPeople(T.dead)} tone={T.dead >= 1 ? 'text-red-400' : 'text-white'} />
+          <Mini label="Injured" value={fmtPeople(T.injured)} tone="text-amber-300" />
+          {quake ? <Mini label="Trapped" value={fmtPeople(T.trapped)} tone={T.trapped >= 1 ? 'text-orange-300' : 'text-white'} /> : <Mini label="In danger" value={fmtPeople(T.atRisk)} tone={T.atRisk >= 1 ? 'text-orange-300' : 'text-white'} />}
           <Mini label="Destroyed" value={fmtInt(T.destroyed)} />
         </div>
       </div>
@@ -493,6 +501,10 @@ function MobileSim({ s, view, game, replay, feed }) {
           <Sheet title="News feed" onClose={() => setSheet(null)}>
             <NewsFeed items={feed} startHour={s.settings.startHour} />
           </Sheet>
+        ) : sheet === 'ops' && sim.ops ? (
+          <div className="scroll-thin pointer-events-auto max-h-[55vh] overflow-y-auto">
+            <OpsPanel s={s} game={game} onClose={() => setSheet(null)} />
+          </div>
         ) : sheet === 'lens' ? (
           <div className="scroll-thin pointer-events-auto max-h-[55vh] overflow-y-auto">
             <LensPanel s={s} game={game} onClose={() => setSheet(null)} />
@@ -518,6 +530,11 @@ function MobileSim({ s, view, game, replay, feed }) {
           <button onClick={() => open('log')} className={tab('log')}>
             News
           </button>
+          {sim.ops && (
+            <button onClick={() => open('ops')} className={tab('ops')}>
+              Response
+            </button>
+          )}
           <button
             onClick={() => {
               if (quake) return game.toggleOverlay()

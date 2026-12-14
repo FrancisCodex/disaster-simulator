@@ -7,10 +7,11 @@ import { TyphoonPicker } from './TyphoonScenario.jsx'
 import { GitHubMark } from './RepoCredit.jsx'
 import { REPO_URL, ISSUES_URL } from './links.js'
 
+// real people (each simulated person stands for PEOPLE_SCALE = 100)
 const CITY_META = {
-  rural: { icon: '🏡', pop: '~1–2 thousand', density: 'Low' },
-  metropolis: { icon: '🏙️', pop: '~15–20 thousand', density: 'High' },
-  megacity: { icon: '🌆', pop: '70–160 thousand', density: 'Extreme' },
+  rural: { icon: '🏡', pop: '~90–120 thousand', density: 'Low' },
+  metropolis: { icon: '🏙️', pop: '~1.1–1.4 million', density: 'High' },
+  megacity: { icon: '🌆', pop: '~5–6 million', density: 'Extreme' },
 }
 
 function Step({ n, title, children }) {

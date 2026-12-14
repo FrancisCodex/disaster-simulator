@@ -1,17 +1,17 @@
 import { useState } from 'react'
 import { TOOLS, BUILDING_TOOLS } from '../engine/game.js'
-import { UPGRADES, CONSTRUCTION, LEVEE_HEIGHTS } from '../engine/config.js'
+import { UPGRADES, CONSTRUCTION, LEVEE_HEIGHTS, upgradeFor } from '../engine/config.js'
 import { PLAN_ACTIONS, PLAN_TRIGGERS } from '../engine/evacPlan.js'
 import { Row, BuildingPanel, Section, Sheet } from './common.jsx'
 import { useIsMobile } from './useIsMobile.js'
 import { RepoIcon } from './RepoCredit.jsx'
-import { fmtInt, fmtMoney } from '../engine/math.js'
+import { fmtInt, fmtMoney, fmtPeople } from '../engine/math.js'
 import { QuakePhysics } from './QuakeScenario.jsx'
 import { TyphoonForecast } from './TyphoonScenario.jsx'
 import RiskMapPanel from './RiskMapPanel.jsx'
 
 // tool groups shown for each scenario: the other disaster's tools are hidden
-const GROUPS = { typhoon: ['General', 'Build', 'Flood', 'Coast', 'Wind'], quake: ['General', 'Build', 'Quake'] }
+const GROUPS = { typhoon: ['General', 'Build', 'Flood', 'Coast', 'Wind'], quake: ['General', 'Build', 'Quake', 'Response'] }
 
 /** The tools of a group this city and disaster can use (coast tools only on the coast). */
 const toolsOf = (s, g) => TOOLS.filter((t) => t.group === g && !(t.coastal && !s.coastal) && !(t.disaster && t.disaster !== s.settings.disaster))
@@ -38,23 +38,23 @@ function Legend() {
 const incoming = (s) => (s.settings.disaster === 'quake' ? `M${s.level.M.toFixed(1)} earthquake${s.level.title ? ` · ${s.level.title}` : ''}` : `${s.level.title} · ${Math.round(s.level.forecast.peakKmh10)} km/h at the city`)
 
 /** Upgrades for this scenario only (coastal ones on the coast). */
-const upgradesFor = (disaster, coastal = true) => Object.entries(UPGRADES).filter(([, U]) => U.disaster === disaster && (coastal || !U.coastal))
-const UPGRADE_GROUPS = { People: '📣 Warning & evacuation', Water: '💧 Water', Wind: '💨 Wind & power', Land: '🏘️ Land use' }
+const upgradesFor = (disaster, coastal = true) => Object.entries(UPGRADES).filter(([, U]) => upgradeFor(U, disaster) && (coastal || !U.coastal))
+const UPGRADE_GROUPS = { People: '📣 Warning & evacuation', Water: '💧 Water', Wind: '💨 Wind & power', Land: '🏘️ Land use', Response: '🚒 Response units' }
 
 function Overview({ s }) {
   const p = s.prep
   return (
     <>
-      <Row k="Residents" v={fmtInt(p.residents)} />
-      <Row k="People in district at start" v={fmtInt(p.present)} />
+      <Row k="Residents" v={fmtPeople(p.residents)} />
+      <Row k="People in district at start" v={fmtPeople(p.present)} />
       <Row k="Buildings" v={fmtInt(p.buildings)} />
-      {s.relocated > 0 && <Row k="Awaiting new homes" v={fmtInt(s.relocated)} accent="text-orange-300" />}
+      {s.relocated > 0 && <Row k="Awaiting new homes" v={fmtPeople(s.relocated)} accent="text-orange-300" />}
       {s.settings.disaster === 'quake' ? (
         <>
           <Row k="Structural demand (avg)" v={`${p.pga.toFixed(2)} g`} accent="text-amber-300" />
           <QuakePhysics ev={s.level} observed={s.level.observed} />
           <Row k="Expected collapses" v={p.expCollapse.toFixed(1)} accent={p.expCollapse >= 1 ? 'text-red-400' : undefined} />
-          <Row k="Rough death estimate" v={`~${fmtInt(p.expDeaths)}`} accent={p.expDeaths >= 1 ? 'text-red-400' : undefined} />
+          <Row k="Rough death estimate" v={`~${fmtPeople(p.expDeaths)}`} accent={p.expDeaths >= 1 ? 'text-red-400' : undefined} />
           <div className="mt-2 text-[11px] text-slate-500 uppercase">Structures</div>
           <div className="mt-1 flex flex-wrap gap-1">
             {Object.entries(p.byClass)
@@ -71,12 +71,12 @@ function Overview({ s }) {
           <TyphoonForecast sc={s.level} />
           <Row k="Roofs expected to go" v={`~${fmtInt(p.expRoofs)}`} accent={p.expRoofs >= 1 ? 'text-orange-300' : undefined} />
           <Row k="Buildings the wind may flatten" v={`~${fmtInt(p.expFlattened)}`} accent={p.expFlattened >= 1 ? 'text-red-400' : undefined} />
-          <Row k="People in homes at risk of collapse" v={fmtInt(p.windExposed)} accent={p.windExposed > 0 ? 'text-orange-300' : undefined} />
-          <Row k="People in low-lying homes" v={fmtInt(p.lowLying)} accent={p.lowLying > 0 ? 'text-orange-300' : undefined} />
+          <Row k="People in homes at risk of collapse" v={fmtPeople(p.windExposed)} accent={p.windExposed > 0 ? 'text-orange-300' : undefined} />
+          <Row k="People in low-lying homes" v={fmtPeople(p.lowLying)} accent={p.lowLying > 0 ? 'text-orange-300' : undefined} />
           <Row k="Storm drains" v={`${p.drainage} mm/h`} />
           <Row k="Flood walls" v={`${fmtInt(p.leveeM)} m`} />
           <Row k="Pump stations" v={p.pumps} />
-          <Row k="Shelter capacity" v={fmtInt(p.shelterCap)} />
+          <Row k="Shelter capacity" v={fmtPeople(p.shelterCap)} />
         </>
       )}
     </>
@@ -84,7 +84,7 @@ function Overview({ s }) {
 }
 
 /** One line for the folded overview: the number that matters most. */
-const overviewSummary = (s) => (s.settings.disaster === 'quake' ? `~${fmtInt(s.prep.expDeaths)} deaths est.` : `~${fmtInt(s.prep.expRoofs)} roofs · ${fmtInt(s.prep.lowLying)} low-lying`)
+const overviewSummary = (s) => (s.settings.disaster === 'quake' ? `~${fmtPeople(s.prep.expDeaths)} deaths est.` : `~${fmtInt(s.prep.expRoofs)} roofs · ${fmtPeople(s.prep.lowLying)} low-lying`)
 
 function Upgrades({ s, game }) {
   const remaining = s.budget - s.spent
@@ -102,7 +102,7 @@ function Upgrades({ s, game }) {
             {U.name}
             {U.max ? <span className="ml-1 text-xs text-slate-400">({lvl}/{U.max})</span> : null}
             {U.program && !owned ? <span className="ml-1 text-xs font-normal text-slate-400">· {fmtInt(count)} building{count === 1 ? '' : 's'}</span> : null}
-            {U.action && !owned ? <span className="ml-1 text-xs font-normal text-slate-400">· {fmtInt(count)} homes, {fmtInt(people)} people</span> : null}
+            {U.action && !owned ? <span className="ml-1 text-xs font-normal text-slate-400">· {fmtInt(count)} homes, {fmtPeople(people)} people</span> : null}
           </div>
           <button
             disabled={owned || nothing || cost > remaining}

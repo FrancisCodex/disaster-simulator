@@ -10,6 +10,7 @@
 // decorations such as spires or roofs may rise above it.
 import * as THREE from 'three'
 import { Rng } from './math.js'
+import { detailKey } from './detailModels.js'
 
 // facade styles understood by the building shader
 export const F_INDUSTRIAL = 0
@@ -81,9 +82,12 @@ class Shape {
     else this.part(g, x, y, z, d, h, w, color, { ry: Math.PI / 2 })
   }
 
-  /** Columns in a row along x. */
+  /** Columns in a row along x: classical ones with a base and capital (details.py) once they have loaded. */
   colonnade(x0, x1, z, y, h, r, n, color) {
-    for (let q = 0; q < n; q++) this.cyl(n === 1 ? (x0 + x1) / 2 : x0 + ((x1 - x0) * q) / (n - 1), y, z, r, h, color)
+    const g = detailKey('column', 'cyl')
+    // the modelled column's plinth is wider than its shaft
+    const s = g === 'column' ? 2.6 * r : 2 * r
+    for (let q = 0; q < n; q++) this.part(g, n === 1 ? (x0 + x1) / 2 : x0 + ((x1 - x0) * q) / (n - 1), y, z, s, h, s, color)
   }
 
   /** A classical portico: steps, columns, entablature and pediment, in front of z = zf. */
@@ -111,18 +115,29 @@ class Shape {
     if (mech) {
       const pw = Math.min(w * 0.35, 3 + r.float(0, 3))
       const pd = Math.min(d * 0.35, 3 + r.float(0, 2))
-      this.box(ox + r.float(-1, 1) * (w - pw) * 0.3, y, oz + r.float(-1, 1) * (d - pd) * 0.3, pw, 3, pd, color, { k: 0.95 })
+      // a plant room or lift overrun: louvres and a door once the model (details.py) has loaded
+      this.part(detailKey('plant', 'box'), ox + r.float(-1, 1) * (w - pw) * 0.3, y, oz + r.float(-1, 1) * (d - pd) * 0.3, pw, 3, pd, color, { k: 0.95, ry: r.int(0, 1) * Math.PI })
     }
+    // air-conditioning units
     const n = Math.min(5, Math.floor((w * d) / 140))
-    for (let q = 0; q < n; q++) this.box(ox + r.float(-0.4, 0.4) * w, y, oz + r.float(-0.4, 0.4) * d, 1.4, 1.1, 1.9, METAL, { k: r.float(0.85, 1.1) })
+    for (let q = 0; q < n; q++) this.part(detailKey('hvac', 'box'), ox + r.float(-0.4, 0.4) * w, y, oz + r.float(-0.4, 0.4) * d, 1.4, 1.1, 1.9, METAL, { k: r.float(0.85, 1.1) })
     if (tank) {
       const tx = ox + r.float(-0.25, 0.25) * w
       const tz = oz + r.float(-0.25, 0.25) * d
-      this.box(tx, y, tz, 2.6, 1.4, 2.6, DARK)
-      this.cyl(tx, y + 1.4, tz, 1.4, 2.8, '#7a5b42')
-      this.part('cone', tx, y + 4.2, tz, 3, 0.9, 3, '#4f4a44')
+      if (detailKey('watertank', null)) this.part('watertank', tx, y, tz, 3, 5.1, 3, '#7a5b42', { ry: r.float(0, Math.PI * 2) })
+      else {
+        this.box(tx, y, tz, 2.6, 1.4, 2.6, DARK)
+        this.cyl(tx, y + 1.4, tz, 1.4, 2.8, '#7a5b42')
+        this.part('cone', tx, y + 4.2, tz, 3, 0.9, 3, '#4f4a44')
+      }
     }
-    if (antenna) this.cyl(ox + r.float(-0.2, 0.2) * w, y, oz + r.float(-0.2, 0.2) * d, 0.18, 6 + r.float(0, 8), METAL)
+    if (antenna) {
+      const ax = ox + r.float(-0.2, 0.2) * w
+      const az = oz + r.float(-0.2, 0.2) * d
+      const ah = 6 + r.float(0, 8)
+      if (detailKey('antenna', null)) this.part('antenna', ax, y, az, 1, ah, 0.9, METAL, { ry: r.float(0, Math.PI * 2) })
+      else this.cyl(ax, y, az, 0.18, ah, METAL)
+    }
   }
 
   /** Balconies on the front (+z) and back faces of a w-wide slab. */
@@ -139,7 +154,8 @@ class Shape {
         for (let s = 0; s < sides; s++) {
           if (budget-- <= 0) return
           const sg = s ? -1 : 1
-          this.box(x - w / 2 + bw * (q + 0.5), f * fh, sg * (d / 2 + dep / 2), bw * 0.82, 1.05, dep, color)
+          // a modelled balcony (details.py) faces +z: turned round on the back
+          this.part(detailKey('balcony', 'box'), x - w / 2 + bw * (q + 0.5), f * fh, sg * (d / 2 + dep / 2), bw * 0.82, 1.05, dep, color, { ry: s ? Math.PI : 0 })
         }
       }
   }
@@ -161,7 +177,8 @@ function house(S, b, r) {
   const old = b.construction === 'wood_old' || b.construction === 'urm'
   const v = r.weighted({ gable: 3, hip: 2, lshape: W > 9 && D > 9 ? 2 : 0, modern: old ? 0.3 : 1.6, cottage: old ? 2 : 0.4 })
   const style = b.construction === 'urm' ? F_BRICK : F_HOUSE
-  const chimney = (x, z, top) => S.box(x, H - 0.5, z, 0.9, top - H + 1.6, 0.9, b.construction === 'urm' ? BRICK : '#8a7f72')
+  // a stack with its cap and pots once the model (details.py) has loaded
+  const chimney = (x, z, top) => S.part(detailKey('chimney', 'box'), x, H - 0.5, z, 0.9, top - H + 1.6, 0.9, b.construction === 'urm' ? BRICK : '#8a7f72')
   if (v === 'modern') {
     S.mass(0, 0, 0, W * 0.9, Math.min(H, 3), D * 0.9, { style: F_RIBBON, fh: 3 })
     if (b.floors > 1) {

@@ -22,8 +22,9 @@
 
 import { GRID, CELL_ROAD, CELL_RIVER, CELL_PARK, CELL_POND, CONSTRUCTION, BUILDING_TYPES, WIND, WIND_BETA, roofKind, METAL_ROOF, SLAB_COLLAPSE, TREE_WIND, POLE_WIND, GRID_WIND, STREET_POLE_WIND, WIND_MEASURES } from './config.js'
 import { idx } from './cityGen.js'
-import { normCdf, clamp, smoothstep, Rng } from './math.js'
+import { normCdf, clamp, smoothstep, Rng, fmtPeople } from './math.js'
 import { fieldAt, GUST_LAND } from './typhoonPhysics.js'
+import { TREE, POLE } from './roadState.js'
 import { MISSILES, takeOffSpeed, flightAt, hitChance, GLASS_E50, GLASS_BETA } from './debrisFlight.js'
 
 export const FEEDER = 25 // cells per side of one distribution feeder's area (250 m)
@@ -88,7 +89,7 @@ export function windRisk(b, gust) {
 
 export class WindDamage {
   /** opts: treeCare (pruned trees), poles: the distribution lines (0 on wooden poles, 1 concrete / steel poles, 2 underground). */
-  constructor(city, impact, typhoon, { rng, life = null, treeCare = false, poles = 0 }) {
+  constructor(city, impact, typhoon, { rng, roads = null, life = null, treeCare = false, poles = 0 }) {
     this.city = city
     this.treeCare = treeCare
     this.lines = poles
@@ -96,6 +97,7 @@ export class WindDamage {
     impact.wind = this
     this.ty = typhoon
     this.rng = rng
+    this.roads = roads // RoadState: the streets debris, trees and poles close
     this.life = life
     this.time = 0
     this.events = []
@@ -303,7 +305,7 @@ export class WindDamage {
       this.events.push({ t: this.time, damage: b.id, ds: 2, roof: 'lost' })
       if (b.type === 'shelter' && is && !is.roofless) {
         is.roofless = true
-        this.log(`An evacuation shelter has lost its roof: ${Math.round(is.present)} evacuees must move to another one, through the storm.`, 'bad')
+        this.log(`An evacuation shelter has lost its roof: ${fmtPeople(is.present)} evacuees must move to another one, through the storm.`, 'bad')
       }
       if (b.type === 'hospital' && is && !is.offline) {
         is.offline = true
@@ -326,7 +328,7 @@ export class WindDamage {
       this.events.push({ t: this.time, collapse: b.id })
       if (b.type !== 'house' && (b.floors >= 3 || b.type === 'school' || b.type === 'shelter' || b.type === 'hospital')) this.log(`${BUILDING_TYPES[b.type].name} (${CONSTRUCTION[b.construction].short}) destroyed by gusts of ~${Math.round(g * 3.6)} km/h.`, 'bad')
       // walls and debris spill into the street; overhead lines come down with them
-      if (this.life) this.life.blockAround(b)
+      this.roads?.rubbleAround(b)
       if (this.rng.chance(0.5)) this.feederFault(b.x, b.y, 'collapse')
     }
   }
@@ -442,9 +444,8 @@ export class WindDamage {
         const k = idx(i, j)
         if (city.cellType[k] === CELL_ROAD) {
           // (counted here, with or without traffic to stop: the report's runs have none)
-          if (!this.treeBlocked.has(k) && !this.life?.blocked[k]) {
+          if (this.roads ? this.roads.close(k, TREE) : !this.treeBlocked.has(k)) {
             this.treeBlocked.add(k)
-            this.life?.block(k)
             this.stats.roads++
             this.pending.roads++
           }
@@ -486,18 +487,20 @@ export class WindDamage {
       p.p = P
       if (!this.rng.chance(draw)) continue
       p.down = true
-      if (!life.knockPole(p, wx + 0.15 * this.rng.normal(), wz + 0.15 * this.rng.normal())) continue
+      const ax = wx + 0.15 * this.rng.normal()
+      const az = wz + 0.15 * this.rng.normal()
+      if (!life.knockPole(p, ax, az)) continue
       n++
       this.stats.poles++
-      // a column across the carriageway closes it; some carry the overhead supply
+      // where it lies across the carriageway it narrows or closes the street; some carry the overhead supply
+      for (const c of life.coverAlong(p.x, p.z, ax, az, p.kind === 'lamp' ? 7.5 : 4.2)) {
+        if (this.roads?.obstruct(c.k, POLE, c.frac, c.side)) {
+          this.stats.roads++
+          this.pending.roads++
+        }
+      }
       const i = clamp(Math.floor((p.x + wx * 4 + 500) / 10), 0, GRID - 1)
       const j = clamp(Math.floor((p.z + wz * 4 + 500) / 10), 0, GRID - 1)
-      const k = idx(i, j)
-      if (this.city.cellType[k] === CELL_ROAD && !life.blocked[k] && this.rng.chance(0.3)) {
-        life.block(k)
-        this.stats.roads++
-        this.pending.roads++
-      }
       if (this.rng.chance(0.1)) this.feederFault(i, j, 'poles')
     }
     if (n && !this.flags.poles) {

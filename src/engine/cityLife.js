@@ -14,12 +14,15 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { GRID, CELL, CELL_RIVER, CELL_POND, CELL_PARK } from './config.js'
 import { idx, cellToWorld } from './cityGen.js'
-import { clamp } from './math.js'
-import { fadeDepthMaterial, vehicleGeometry, vehicleMaterial, VEHICLE_TYPES, VEHICLE_LENGTH, personGeometry, personMaterial } from './assets.js'
+import { clamp, Rng } from './math.js'
+import { fadeDepthMaterial, vehicleGeometry, vehicleMaterial, VEHICLE_TYPES, VEHICLE_LENGTH, personGeometry, personMaterial, responderGeometry, BEACON } from './assets.js'
 import { KERB } from './roads.js'
 import { analyzeRoads, AVENUE, JUNCTION, STREET, END, BEND } from './roadNet.js'
 import { vehicleModelMaterial } from './quaternius.js'
+import { propModel, propMaterial } from './propModels.js'
+import { debrisModel } from './debrisModels.js'
 import { mmiFromPga } from './quakePhysics.js'
+import { TREE, POLE, RUBBLE, CARRIAGEWAY, bitAt } from './roadState.js'
 
 /** Fear (0..1) from felt shaking (surface PGA in g): none at intensity IV (felt outdoors by few), ¼ at V, ½ at VI, ¾ at VII, full at VIII. */
 const PANIC = 0.88 // fear above which people run blindly
@@ -44,6 +47,17 @@ const _a = new THREE.Vector3()
 const HALF = (GRID * CELL) / 2
 const LANE = 1.4 // lane centre on a two-way street (2.8 m lanes between the kerbs)
 const WALK = 4.1 // sidewalk path offset from the road centre line
+const RESPONDERS = ['engine', 'squad', 'ambulance', 'boat', 'crew']
+/** Beacon colours: a pair flashing in turn. */
+const BEACON_COL = { engine: [[3, 0.25, 0.15], [2.6, 2.5, 2.3]], squad: [[3, 0.25, 0.15], [2.6, 2.5, 2.3]], ambulance: [[3, 0.25, 0.15], [0.35, 0.8, 3]], boat: [[0.35, 0.8, 3], [0.35, 0.8, 3]], crew: [[3, 1.4, 0.1], [3, 1.4, 0.1]] }
+/** A parked unit's centre from the middle of the street (m): at the kerb, half on the sidewalk, clear of the traffic lane. */
+const PARK_OFF = 3.6
+/** Ordinary cars this close (m) to an emergency vehicle on the move pull over and stop. */
+const YIELD_R = 20
+/** How a unit drives (m/s, m/s²): a little quicker than the traffic, braking for corners. */
+const RESP_CRUISE = 14
+const RESP_ACCEL = 2.5
+const RESP_BRAKE = 3.5
 
 function lightsMaterial() {
   return new THREE.ShaderMaterial({
@@ -62,6 +76,58 @@ function lightsMaterial() {
 
 const pick = (arr, r) => arr[Math.floor(r() * arr.length)]
 
+let spillGeo = null
+
+/** A chunk of broken concrete: a unit block sitting on the ground, its corners knocked off. */
+function spillGeometry() {
+  // a lump of broken concrete (debris.py) if it has loaded, about the size of the stone it replaces
+  const lump = debrisModel('rock_b')
+  if (lump) return (spillGeo ??= lump.clone().scale(1.25, 0.95, 1.25).translate(0, 0.4, 0))
+  const g = new THREE.DodecahedronGeometry(0.62, 0).scale(1, 0.8, 1).translate(0, 0.35, 0)
+  // white vertex colours: the instance colour shades it, as on the model
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(1), 3))
+  return g
+}
+
+/** A traffic cone, 0.7 m: orange with a white band, on a square base. */
+function coneGeometry() {
+  const model = propModel('cone')
+  if (model) return model.geometry
+  const tint = (g, hex) => {
+    _c.set(hex)
+    const n = g.attributes.position.count
+    const col = new Float32Array(n * 3)
+    for (let q = 0; q < n; q++) col.set([_c.r, _c.g, _c.b], q * 3)
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3))
+    return g.toNonIndexed()
+  }
+  return mergeGeometries([
+    tint(new THREE.BoxGeometry(0.42, 0.04, 0.42).translate(0, 0.02, 0), '#e2561b'),
+    tint(new THREE.CylinderGeometry(0.11, 0.17, 0.3, 10).translate(0, 0.19, 0), '#f06a21'),
+    tint(new THREE.CylinderGeometry(0.085, 0.11, 0.14, 10).translate(0, 0.41, 0), '#f4f4f0'),
+    tint(new THREE.CylinderGeometry(0.02, 0.085, 0.24, 10).translate(0, 0.6, 0), '#f06a21'),
+  ])
+}
+
+/** A road-closed sawhorse, 2.4 m wide, its long axis along x: red and white bars on grey legs. */
+function barrierGeometry() {
+  const model = propModel('barrier')
+  if (model) return model.geometry
+  const tint = (g, hex) => {
+    _c.set(hex)
+    const n = g.attributes.position.count
+    const col = new Float32Array(n * 3)
+    for (let q = 0; q < n; q++) col.set([_c.r, _c.g, _c.b], q * 3)
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3))
+    return g
+  }
+  const parts = []
+  for (const y of [0.95, 0.6])
+    for (let q = 0; q < 4; q++) parts.push(tint(new THREE.BoxGeometry(0.6, 0.2, 0.06).translate(-0.9 + q * 0.6, y, 0), q % 2 ? '#f2f2ee' : '#d4322a'))
+  for (const x of [-1.05, 1.05]) parts.push(tint(new THREE.BoxGeometry(0.07, 1.05, 0.5).translate(x, 0.52, 0), '#55595f'))
+  return mergeGeometries(parts.map((g) => g.toNonIndexed()))
+}
+
 export class CityLife {
   constructor(scene, world) {
     this.scene = scene
@@ -77,7 +143,7 @@ export class CityLife {
   dispose() {
     for (const c of [...this.group.children]) {
       this.group.remove(c)
-      if (!c.userData.sharedGeometry) c.geometry?.dispose()
+      if (!c.userData.sharedGeometry && !c.geometry?.userData.model) c.geometry?.dispose()
       c.material?.dispose?.()
     }
   }
@@ -92,8 +158,32 @@ export class CityLife {
     this.deadCache = null
     const road = net.road
     this.road = road
-    this.blocked = new Uint8Array(N * N) // impassable now: rubble, closed bridges, fire
-    this.rubble = new Uint8Array(N * N) // blocked for good (rubble, landslides, closed bridges)
+    this.blocked = new Uint8Array(N * N) // impassable now: closed by the simulation and shown, big debris, fire
+    this.noEntry = new Uint8Array(N * N) // in a block that is closed somewhere: no turning into it (see buildBlocks)
+    // The simulation's RoadState (attachRoads) decides which streets are closed.
+    // Rubble, bridges and landslides block traffic only once the picture shows
+    // them (reveal): a collapse is decided an instant before it is animated.
+    this.roads = null
+    this.revealN = 0 // bumped whenever more of the closures show (the barriers are redrawn against it)
+    this.closureView = null // a replay frame's closures (bits), or null for the live ones
+    this.barriers = null
+    this.barrierKey = ''
+    this.spill = null
+    this.cones = null
+    this.stretches = []
+    this.stretchOf = new Int32Array(N * N).fill(-1)
+    this.stretchGen = 0
+    this.stretchKey = ''
+    // response units (phase 4): drawn where the simulation's Operations says they are
+    this.respSource = null // () => { ops, t } or null (attachResponders)
+    this.respView = null // a replay frame's units, or null for the live ones
+    this.respPoses = []
+    this.respMoving = []
+    this.respDrive = new Map()
+    this.beacons = null
+    for (const t of RESPONDERS) this[`resp_${t}`] = null
+    this.seen = new Uint8Array(N * N) // cells whose closure the picture has caught up with
+    this.local = new Uint8Array(N * N) // closed by the picture alone: big debris pieces at rest on the road
     this.heat = new Uint8Array(N * N) // too hot to pass beside a fire
     // cars: where they may drive next; pedestrians: where the sidewalks go
     const carOut = net.carOut
@@ -124,6 +214,7 @@ export class CityLife {
         if (legal(k, inward)) this.edgeEntries.push({ k, d: inward }) // arrive from this side
       }
     }
+    this.buildBlocks()
     // every cell of one intersection shares the same signal timing
     const phase = []
     this.signalOffset = new Float32Array(N * N)
@@ -144,7 +235,12 @@ export class CityLife {
     this.cars = []
     const K = this.models
     // detailed vehicles (Quaternius)
-    const mix = K
+    const mix = K?.cars.jeepney
+      ? // the Blender set (cars.py): jeepneys and pickups, as on Philippine streets
+        city.type === 'rural'
+        ? { sedan: 0.2, hatch: 0.14, suv: 0.18, pickup: 0.18, van: 0.1, jeepney: 0.12, truck: 0.05, police: 0.03 }
+        : { sedan: 0.22, hatch: 0.15, suv: 0.13, pickup: 0.07, van: 0.08, taxi: city.type === 'megacity' ? 0.1 : 0.07, jeepney: city.type === 'megacity' ? 0.12 : 0.1, bus: 0.05, truck: 0.05, police: 0.03 }
+      : K
       ? city.type === 'rural'
         ? { sedan: 0.32, hatch: 0.24, suv: 0.3, sports: 0.06, police: 0.04, ambulance: 0.02, schoolbus: 0.02 }
         : { sedan: 0.26, hatch: 0.2, suv: 0.18, sports: 0.05, sports2: 0.04, taxi: city.type === 'megacity' ? 0.12 : 0.07, police: 0.03, ambulance: 0.02, bus: 0.05, schoolbus: 0.02 }
@@ -167,7 +263,7 @@ export class CityLife {
         type = t
         break
       }
-      const heavy = /bus|truck|garbage|fire|delivery/.test(type)
+      const heavy = /bus|truck|jeepney|garbage|fire|delivery/.test(type)
       this.cars.push({
         k,
         dir: dirs[Math.floor(rng() * dirs.length)],
@@ -184,7 +280,7 @@ export class CityLife {
         yaw: 0,
         state: 'drive',
         id: n,
-        occupants: type === 'bus' ? 12 + Math.floor(rng() * 20) : 1 + Math.floor(rng() * 2),
+        occupants: type === 'bus' ? 12 + Math.floor(rng() * 20) : type === 'jeepney' ? 6 + Math.floor(rng() * 12) : 1 + Math.floor(rng() * 2),
         fear: 0,
         trait: 0.5 + rng() ** 1.6 * 0.9, // how easily this driver is frightened (most are steady)
         pull: 0,
@@ -304,6 +400,34 @@ export class CityLife {
     this.buildFields()
   }
 
+  /** The debris models (debrisModels.js) have loaded: the rubble in the streets is drawn with them. */
+  useDebrisModels() {
+    if (!this.spill || !debrisModel('rock_b') || this.spill.geometry.userData.model) return
+    this.spill.geometry.dispose()
+    this.spill.geometry = spillGeometry()
+  }
+
+  /**
+   * The street furniture models (propModels.js) have loaded after the streets
+   * were built: draw the lamps, signals, cones and barriers with them, keeping
+   * every pole where (and how) it stands.
+   */
+  usePropModels() {
+    const swap = (mesh, geo, mat) => {
+      if (!mesh || !geo) return
+      mesh.geometry = geo
+      if (mat) {
+        mesh.material.dispose()
+        mesh.material = mat
+      }
+    }
+    swap(this.lampPoles, propModel('streetlamp')?.geometry, propMaterial())
+    swap(this.lampHeads, propModel('streetlamp')?.lens)
+    swap(this.signalPoles, propModel('signal')?.geometry, propMaterial())
+    swap(this.cones, propModel('cone')?.geometry)
+    swap(this.barriers, propModel('barrier')?.geometry)
+  }
+
   // ------------------------------------------------------------ traffic signals
   /** 'G' | 'Y' | 'R' for traffic travelling in `dir` through intersection k. */
   signalState(k, dir) {
@@ -334,9 +458,11 @@ export class CityLife {
     }
     this.signals = heads
     const n = Math.max(1, heads.length)
+    // the Blender model (props.py) if it has loaded: the head faces +x, toward the traffic it controls
+    const model = propModel('signal')
     const pole = new THREE.CylinderGeometry(0.08, 0.1, 4.2, 6).translate(0, 2.1, 0)
     const box = new THREE.BoxGeometry(0.34, 1.0, 0.3).translate(0, 3.85, 0)
-    const poleMesh = new THREE.InstancedMesh(mergeGeometries([pole, box]), new THREE.MeshStandardMaterial({ color: 0x2b2d30, roughness: 0.5, metalness: 0.4 }), n)
+    const poleMesh = model ? new THREE.InstancedMesh(model.geometry, propMaterial(), n) : new THREE.InstancedMesh(mergeGeometries([pole, box]), new THREE.MeshStandardMaterial({ color: 0x2b2d30, roughness: 0.5, metalness: 0.4 }), n)
     const lampGeo = new THREE.CircleGeometry(0.11, 10)
     this.signalLamps = new THREE.InstancedMesh(lampGeo, new THREE.MeshBasicMaterial({ toneMapped: false }), n * 3)
     heads.forEach((s, q) => {
@@ -410,9 +536,11 @@ export class CityLife {
       }
     this.lamps = lamps
     const n = Math.max(1, lamps.length)
+    // the Blender model (props.py) if it has loaded: the arm reaches out over the road (+x), its lens lit apart
+    const model = propModel('streetlamp')
     const pole = new THREE.CylinderGeometry(0.09, 0.13, 7.5, 6).translate(0, 3.75, 0)
     const arm = new THREE.CylinderGeometry(0.05, 0.05, 1.8, 5).rotateZ(Math.PI / 2).translate(0.9, 7.4, 0)
-    const poleMesh = new THREE.InstancedMesh(mergeGeometries([pole, arm]), new THREE.MeshStandardMaterial({ color: 0x3c4046, roughness: 0.5, metalness: 0.6 }), n)
+    const poleMesh = model ? new THREE.InstancedMesh(model.geometry, propMaterial(), n) : new THREE.InstancedMesh(mergeGeometries([pole, arm]), new THREE.MeshStandardMaterial({ color: 0x3c4046, roughness: 0.5, metalness: 0.6 }), n)
     const headMat = new THREE.MeshStandardMaterial({ color: 0x777777, emissive: 0xffd9a0, emissiveIntensity: 0 })
     // a lamp whose instance colour is dimmed has lost power (or fallen): no glow
     headMat.onBeforeCompile = (sh) => {
@@ -422,7 +550,7 @@ export class CityLife {
       )
     }
     this.lampHeadMat = headMat
-    const heads = new THREE.InstancedMesh(new THREE.BoxGeometry(0.75, 0.14, 0.36).translate(1.75, 7.32, 0), headMat, n)
+    const heads = new THREE.InstancedMesh(model ? model.lens : new THREE.BoxGeometry(0.75, 0.14, 0.36).translate(1.75, 7.32, 0), headMat, n)
     const glowGeo = new THREE.BufferGeometry()
     const gp = new Float32Array(n * 3)
     const gc = new Float32Array(n * 3)
@@ -638,27 +766,432 @@ export class CityLife {
     return Math.abs(perp) < 2.8
   }
 
-  /** Close road cell k for good (rubble, a landslide, a closed bridge). */
-  block(k) {
-    this.rubble[k] = 1
-    this.blocked[k] = 1
+  /** Follow the simulation's street closures (a RoadState), or none (null). */
+  attachRoads(roads) {
+    this.roads = roads
+    this.seen.fill(0)
+    this.revealN++
+    this.refreshBlocked()
+    this.drawObstructions()
   }
 
-  blockAround(b) {
-    // rubble spills into the street around a collapsed building
-    for (let j = b.y - 1; j <= b.y + b.d; j++)
-      for (let i = b.x - 1; i <= b.x + b.w; i++) {
-        if (i < 0 || j < 0 || i >= GRID || j >= GRID) continue
-        const k = idx(i, j)
-        if (this.road[k] && Math.random() < 0.6) this.block(k)
+  /** Is road cell k closed to traffic by the simulation, as far as the picture shows? */
+  simClosed(k) {
+    const c = this.roads?.closed[k]
+    // fallen trees and poles show as soon as they fall; the rest once revealed
+    return !!c && (this.seen[k] || c & (TREE | POLE))
+  }
+
+  /** Is road cell k narrowed to one lane by the simulation (and not closed), as far as the picture shows? */
+  simNarrow(k) {
+    const r = this.roads
+    if (!r || r.closed[k] || !r.narrow[k]) return false
+    return !!(this.seen[k] || r.narrow[k] & (TREE | POLE))
+  }
+
+  /** Closed, as drawn: from the replay frame being shown, or live. */
+  viewShut(k) {
+    return this.closureView ? !!bitAt(this.closureView, k) : this.simClosed(k)
+  }
+
+  /** Narrowed, as drawn: from the replay frame being shown, or live. */
+  viewNarrow(k) {
+    return this.closureView ? !!bitAt(this.closureView, GRID * GRID + k) : this.simNarrow(k)
+  }
+
+  refreshBlocked() {
+    for (let k = 0; k < this.blocked.length; k++) this.blocked[k] = this.simClosed(k) | this.local[k] | this.heat[k]
+    // a block closed anywhere is closed to traffic from end to end
+    this.noEntry.fill(0)
+    for (const b of this.blocks ?? []) if (this.blockShut(b, (k) => this.simClosed(k))) for (const k of b.cells) this.noEntry[k] = 1
+    this.deadCache = null
+    const key = `${this.roads?.version ?? -1}:${this.revealN}`
+    if (key !== this.stretchKey) {
+      this.stretchKey = key
+      this.buildStretches()
+    }
+  }
+
+  /**
+   * Narrowed stretches: runs of narrowed cells (one lane left) in an open
+   * block. On a two-way street they work single file, a side at a time (see
+   * mayPass); on a one-way avenue half traffic just squeezes past.
+   */
+  buildStretches() {
+    const { carOut, net } = this
+    const of = this.stretchOf.fill(-1)
+    const list = []
+    this.stretchGen++
+    for (let k0 = 0; k0 < of.length; k0++) {
+      if (of[k0] >= 0 || !this.simNarrow(k0) || this.noEntry[k0] || net.kind[k0] === JUNCTION) continue
+      const S = { id: list.length, cells: [], twoWay: true, admitted: new Set(), owner: -1, waiting: new Map() }
+      of[k0] = S.id
+      const stack = [k0]
+      while (stack.length) {
+        const k = stack.pop()
+        S.cells.push(k)
+        if (net.kind[k] === AVENUE) S.twoWay = false
+        const i = k % GRID
+        const j = (k - i) / GRID
+        for (let d = 0; d < 4; d++) {
+          const ii = i + DIRS[d][0]
+          const jj = j + DIRS[d][1]
+          if (ii < 0 || jj < 0 || ii >= GRID || jj >= GRID) continue
+          const nk = idx(ii, jj)
+          if (of[nk] >= 0 || !this.simNarrow(nk) || net.kind[nk] === JUNCTION) continue
+          if (!(carOut[k] & (1 << d) || carOut[nk] & (1 << ((d + 2) % 4)))) continue
+          of[nk] = S.id
+          stack.push(nk)
+        }
       }
+      list.push(S)
+    }
+    this.stretches = list
   }
 
-  /** A badly damaged bridge is closed: traffic stops at its ends and nobody walks onto it. */
+  /** The two-way narrowed stretch at cell k, or null. */
+  stretchAt(k) {
+    const S = k >= 0 ? this.stretches[this.stretchOf[k]] : null
+    return S && S.twoWay ? S : null
+  }
+
+  /**
+   * May car c drive into narrowed stretch S by its cell `entry`? One side at a
+   * time: not while a car let in from another end is still on its way through,
+   * and a side that has had the lane while the other waited 12 s gives way once
+   * its last car is through.
+   */
+  mayPass(c, S, entry) {
+    if (c.passGen === this.stretchGen && c.passS === S.id) return true
+    for (const o of S.admitted) {
+      // let go of cars that left the road, or were let in but went another way
+      if (o.state !== 'drive' || o.passGen !== this.stretchGen || (!o.passIn && this.time - o.passT > 40)) {
+        S.admitted.delete(o)
+        continue
+      }
+      if (o.passEntry !== entry) return this.waitTurn(S, entry)
+    }
+    for (const [e, w] of S.waiting) {
+      if (this.time - w.seen > 2) S.waiting.delete(e) // nobody is waiting there any more
+      else if (S.owner === entry && e !== entry && this.time - w.t0 > 12) return this.waitTurn(S, entry)
+    }
+    S.owner = entry
+    S.waiting.delete(entry)
+    S.admitted.add(c)
+    c.passS = S.id
+    c.passGen = this.stretchGen
+    c.passEntry = entry
+    c.passIn = false
+    c.passT = this.time
+    return true
+  }
+
+  waitTurn(S, entry) {
+    const w = S.waiting.get(entry)
+    if (w) w.seen = this.time
+    else S.waiting.set(entry, { t0: this.time, seen: this.time })
+    return false
+  }
+
+  /**
+   * Where to drive through narrowed cell k heading dir: the middle of the lane
+   * the obstruction leaves, as a world offset from the middle of the cell
+   * ({ x, z }), or null if k isn't narrowed from the side.
+   */
+  clearLane(k, dir) {
+    if (k < 0 || !this.simNarrow(k)) return null
+    const R = this.roads
+    const s = R.side[k]
+    if (s < 0) return null
+    const [sx, sz] = DIRS[s]
+    if (sx * DIRS[dir][0] + sz * DIRS[dir][1] !== 0) return null // it lies along the road, not beside it
+    const clear = CARRIAGEWAY * (1 - Math.min(1, R.cover[k]))
+    const lat = -CARRIAGEWAY / 2 + clear / 2 // toward the obstruction is positive
+    return { x: sx * lat, z: sz * lat }
+  }
+
+  /**
+   * Split the streets into blocks: the runs of road between two junctions (or a
+   * junction and the map's edge), along which traffic can't turn off. A closure
+   * anywhere in a block closes all of it, as a real road closure is signed and
+   * coned off at the junctions: nobody is sent into a stretch they can't get
+   * through. Each block keeps its ends: the cell, the junction beyond it (-1 at
+   * the map's edge), the direction from one to the other, and whether traffic
+   * can drive in there.
+   */
+  buildBlocks() {
+    const { net, carOut } = this
+    const N = GRID
+    const block = new Int32Array(N * N).fill(-1)
+    const linked = (k, d, nk) => carOut[k] & (1 << d) || carOut[nk] & (1 << ((d + 2) % 4))
+    const blocks = []
+    for (let k0 = 0; k0 < N * N; k0++) {
+      if (!this.road[k0] || net.kind[k0] === JUNCTION || block[k0] >= 0) continue
+      const b = { cells: [], ends: [] }
+      block[k0] = blocks.length
+      const stack = [k0]
+      while (stack.length) {
+        const k = stack.pop()
+        b.cells.push(k)
+        const i = k % N
+        const j = (k - i) / N
+        for (let d = 0; d < 4; d++) {
+          const ii = i + DIRS[d][0]
+          const jj = j + DIRS[d][1]
+          if (ii < 0 || jj < 0 || ii >= N || jj >= N) {
+            // the road runs off the map here
+            const inward = (d + 2) % 4
+            if (this.edgeExit[k] & (1 << d) || this.edgeEntries.some((e) => e.k === k && e.d === inward)) b.ends.push({ k, nk: -1, d, entry: this.edgeEntries.some((e) => e.k === k && e.d === inward) })
+            continue
+          }
+          const nk = idx(ii, jj)
+          if (!this.road[nk] || !linked(k, d, nk)) continue
+          if (net.kind[nk] === JUNCTION) {
+            b.ends.push({ k, nk, d, entry: !!(carOut[nk] & (1 << ((d + 2) % 4))) })
+            continue
+          }
+          if (block[nk] >= 0) continue
+          block[nk] = blocks.length
+          stack.push(nk)
+        }
+      }
+      blocks.push(b)
+    }
+    this.blocks = blocks
+    this.blockOf = block
+  }
+
+  /** Is block b closed (shut(k) says which cells are), in itself or at a junction it ends at? */
+  blockShut(b, shut) {
+    for (const k of b.cells) if (shut(k)) return true
+    for (const e of b.ends) if (e.nk >= 0 && shut(e.nk)) return true
+    return false
+  }
+
+  /** The picture now shows whatever closes road cell k. */
+  reveal(k) {
+    if (this.seen[k]) return
+    this.seen[k] = 1
+    if (this.simNarrow(k)) this.revealN++
+    if (this.simClosed(k)) {
+      this.revealN++
+      this.blocked[k] = 1
+      this.deadCache = null
+    }
+  }
+
+  /** Building b's collapse is on screen: the streets its rubble closed are blocked. */
+  revealAround(b) {
+    for (const k of this.roads?.cause.get(b.id) ?? []) this.reveal(k)
+  }
+
+  /** The road cells the picture shows closed (bits 0..N-1) and narrowed (bits N..2N-1) now, for the replay. */
+  closureBits() {
+    const N = this.blocked.length
+    const out = new Uint8Array(Math.ceil((2 * N) / 8))
+    if (!this.roads) return out
+    for (let k = 0; k < N; k++) {
+      if (this.simClosed(k)) out[k >> 3] |= 1 << (k & 7)
+      else if (this.simNarrow(k)) out[(N + k) >> 3] |= 1 << ((N + k) & 7)
+    }
+    return out
+  }
+
+  /** Show a replay frame's closures (bits from closureBits), or the live ones (null). */
+  showClosures(bits) {
+    this.closureView = bits ?? null
+    this.drawObstructions()
+  }
+
+  /** Redraw everything that marks the obstructed streets. */
+  drawObstructions() {
+    this.drawBarriers()
+    this.drawSpill()
+    this.drawCones()
+  }
+
+  /**
+   * Traffic cones tapering traffic into the lane left past a narrowing, at
+   * each end of the narrowed stretch, from the kerb on the obstruction's side
+   * out to its edge.
+   */
+  drawCones() {
+    if (!this.road) return
+    const R = this.roads
+    const spots = []
+    if (R)
+      for (let k = 0; k < this.road.length; k++) {
+        if (!this.viewNarrow(k) || R.side[k] < 0) continue
+        const s = R.side[k]
+        const [sx, sz] = DIRS[s]
+        const i = k % GRID
+        const j = (k - i) / GRID
+        const edge = CARRIAGEWAY / 2 - Math.min(1, R.cover[k]) * CARRIAGEWAY // the obstruction's edge, across from the middle
+        for (let d = 0; d < 4; d++) {
+          if (DIRS[d][0] * sx + DIRS[d][1] * sz !== 0) continue // along the street only
+          const ii = i + DIRS[d][0]
+          const jj = j + DIRS[d][1]
+          if (ii < 0 || jj < 0 || ii >= GRID || jj >= GRID) continue
+          const nk = idx(ii, jj)
+          if (!this.road[nk] || this.viewNarrow(nk) || this.viewShut(nk)) continue
+          const [dx, dz] = DIRS[d]
+          for (let q = 0; q < 3; q++) {
+            const a = CELL / 2 + q * 1.6
+            const lat = edge + (CARRIAGEWAY / 2 - 0.3 - edge) * (q / 2)
+            const x = cellToWorld(i) + dx * a + sx * lat
+            const z = cellToWorld(j) + dz * a + sz * lat
+            spots.push({ x, z, y: this.heightAt(nk, x, z), yaw: 0 })
+          }
+        }
+      }
+    this.placeInstances('cones', (cap) => new THREE.InstancedMesh(coneGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55 }), cap), spots)
+  }
+
+  /**
+   * Fill the instanced mesh this[name] (made by make() the first time, remade
+   * larger when it runs out of room) with one instance per spot:
+   * { x, y, z, yaw, tilt?, sx?, sy?, sz?, color? }.
+   */
+  placeInstances(name, make, spots) {
+    let mesh = this[name]
+    if (!mesh || mesh.instanceMatrix.count < spots.length) {
+      if (mesh) {
+        this.group.remove(mesh)
+        mesh.dispose()
+      }
+      const cap = Math.max(64, 2 ** Math.ceil(Math.log2(spots.length + 1)))
+      mesh = this[name] = make(cap)
+      mesh.castShadow = true
+      mesh.receiveShadow = true
+      mesh.frustumCulled = false
+      this.group.add(mesh)
+    }
+    spots.forEach((p, q) => {
+      _q.setFromEuler(_e.set(p.tilt ?? 0, p.yaw, (p.tilt ?? 0) * 0.6))
+      _s.set(p.sx ?? 1, p.sy ?? 1, p.sz ?? 1)
+      mesh.setMatrixAt(q, _m.compose(_p.set(p.x, p.y, p.z), _q, _s))
+      if (p.color != null) mesh.setColorAt(q, _c.set(p.color))
+    })
+    mesh.count = spots.length
+    mesh.instanceMatrix.needsUpdate = true
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+  }
+
+  /**
+   * Broken concrete where a collapse's rubble lies in the street: across the
+   * share of the carriageway the simulation says it covers, from the side the
+   * building stood on, with the sidewalk on that side buried too.
+   */
+  drawSpill() {
+    if (!this.road) return
+    const R = this.roads
+    const spots = []
+    const SHADES = ['#6f685e', '#7d766b', '#5e574e', '#8a8378', '#9a9387', '#625a50']
+    if (R)
+      for (let k = 0; k < this.road.length; k++) {
+        if (!((R.closed[k] | R.narrow[k]) & RUBBLE) || !(this.viewShut(k) || this.viewNarrow(k))) continue
+        const side = R.side[k]
+        if (side < 0) continue
+        const i = k % GRID
+        const j = (k - i) / GRID
+        const cx = cellToWorld(i)
+        const cz = cellToWorld(j)
+        const [sx, sz] = DIRS[side] // toward the building
+        const ex = Math.abs(sz) // along the street
+        const ez = Math.abs(sx)
+        const w = this.net.isJ(k) ? CELL : CARRIAGEWAY
+        const depth = Math.min(1, R.cover[k]) * w + (CELL - w) / 2 // from the edge of the cell on the building's side
+        // the same stones every time for this cell
+        const rng = new Rng((k * 2654435761) >>> 0)
+        const n = Math.round(24 + 70 * Math.min(1, R.cover[k]))
+        for (let q = 0; q < n; q++) {
+          const a = rng.float(0, 1) ** 0.7 * depth // thicker toward the building
+          const b = rng.float(-CELL / 2, CELL / 2)
+          const off = CELL / 2 - a
+          const x = cx + sx * off + ex * b
+          const z = cz + sz * off + ez * b
+          const size = rng.float(0.5, 1.9) * (1 - 0.45 * (a / Math.max(depth, 1)))
+          spots.push({ x, z, y: this.world.groundAt(x, z) + 0.02, yaw: rng.float(0, Math.PI), tilt: rng.float(-0.35, 0.35), sx: size, sy: size * rng.float(0.45, 0.95), sz: size * rng.float(0.6, 1.2), color: SHADES[rng.int(0, SHADES.length - 1)] })
+        }
+      }
+    this.placeInstances('spill', (cap) => new THREE.InstancedMesh(spillGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.95, flatShading: true, vertexColors: true }), cap), spots)
+  }
+
+  /**
+   * Red-and-white barriers across the entries of each closed block (see
+   * buildBlocks), at the junctions where traffic would turn in: two across the
+   * carriageway, as a road closure is signed. Nothing mid-block.
+   */
+  drawBarriers() {
+    if (!this.road || !this.blocks) return
+    const shut = (k) => this.viewShut(k)
+    const spots = []
+    for (const b of this.blocks) {
+      if (!this.blockShut(b, shut)) continue
+      // where traffic could drive in, unless the junction there is itself closed
+      for (const e of b.ends) {
+        if (!e.entry || (e.nk >= 0 && shut(e.nk))) continue
+        const i = e.k % GRID
+        const j = (e.k - i) / GRID
+        const [dx, dz] = DIRS[e.d]
+        for (const s of [-1.9, 1.9]) {
+          const x = cellToWorld(i) + dx * CELL * 0.42 - dz * s
+          const z = cellToWorld(j) + dz * CELL * 0.42 + dx * s
+          spots.push({ x, z, y: this.heightAt(e.k, x, z), yaw: Math.atan2(-dz, dx) + Math.PI / 2 })
+        }
+      }
+    }
+    this.placeInstances('barriers', (cap) => new THREE.InstancedMesh(barrierGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 }), cap), spots)
+  }
+
+  /**
+   * A pole of length len standing at (x, z) falls toward (ax, az): the road
+   * cells it lies across, with the share of each carriageway it covers and the
+   * side it came from ({ k, frac, side }, side a DIRS index), for RoadState.obstruct.
+   */
+  coverAlong(x, z, ax, az, len) {
+    const n = Math.hypot(ax, az) || 1
+    const ux = ax / n
+    const uz = az / n
+    const span = new Map() // cell → [lo, hi] across the carriageway, and where the pole stands
+    for (let s = 0; s <= len; s += 0.25) {
+      const px = x + ux * s
+      const pz = z + uz * s
+      const k = this.cellOf(px, pz)
+      if (!this.road[k]) continue
+      const i = k % GRID
+      const j = (k - i) / GRID
+      const ew = this.net.axis[k] === 1 // the street runs east–west: across it is z
+      const off = ew ? pz - cellToWorld(j) : px - cellToWorld(i)
+      let e = span.get(k)
+      if (!e) span.set(k, (e = { lo: off, hi: off, ew, base: ew ? z - cellToWorld(j) : x - cellToWorld(i) }))
+      e.lo = Math.min(e.lo, off)
+      e.hi = Math.max(e.hi, off)
+    }
+    const out = []
+    for (const [k, e] of span) {
+      const w = this.net.isJ(k) ? CELL : CARRIAGEWAY
+      const covered = Math.max(0, Math.min(e.hi, w / 2) - Math.max(e.lo, -w / 2))
+      const frac = covered / w
+      // it came from the side its base stands on
+      const side = e.ew ? (e.base > 0 ? 1 : 3) : e.base > 0 ? 0 : 2
+      if (frac > 0) out.push({ k, frac, side })
+    }
+    return out
+  }
+
+  /** Close road cell k for traffic only: a big debris piece lies on it. The simulation doesn't know. */
+  block(k) {
+    this.local[k] = 1
+    this.blocked[k] = 1
+    this.deadCache = null
+  }
+
+  /** A badly damaged bridge is shown closed: traffic stops at its ends and nobody walks onto it. */
   closeBridge(sp) {
     for (let i = sp.i0 + 1; i < sp.i1; i++) {
       const k = idx(i, sp.j)
-      this.block(k)
+      this.reveal(k)
       this.walkOut[k] = 0
     }
     this.deadCache = null
@@ -759,9 +1292,21 @@ export class CityLife {
    *        quake, quakeT (s since main shock), flood, warned,
    *        depthAt(k), flowAt(i,j) → [vx,vz], night (0..1) }
    */
+  /**
+   * ctx.pace speeds up everything moving in the streets with the simulation
+   * (2x at its slowest speed to 6x at its fastest), in steps of at most 0.05 s.
+   */
   update(dt, ctx) {
     if (!this.cars) return
-    dt = Math.min(dt, 0.05)
+    let left = Math.min(dt, 0.05) * (ctx.pace ?? 1)
+    while (left > 1e-4) {
+      const h = Math.min(0.05, left)
+      this.step(h, ctx)
+      left -= h
+    }
+  }
+
+  step(dt, ctx) {
     this.time += dt
     // surface PGA (g) being felt right now in cell k
     this.felt = ctx.field ? (k) => ctx.field[k] * ctx.frac : () => 0
@@ -787,8 +1332,13 @@ export class CityLife {
         const j = Math.floor((tr.z + HALF) / CELL)
         scorch(i, j, i, j)
       }
-      for (let k = 0; k < this.blocked.length; k++) this.blocked[k] = this.rubble[k] | this.heat[k]
-      this.deadCache = null
+      this.refreshBlocked()
+      // redraw the barriers once more closures show
+      const key = `${this.roads?.version ?? -1}:${this.revealN}`
+      if (!this.closureView && key !== this.barrierKey) {
+        this.barrierKey = key
+        this.drawObstructions()
+      }
     }
     // pedestrians currently out on the carriageway, per cell (for drivers to yield)
     this.crossing = new Map()
@@ -801,6 +1351,8 @@ export class CityLife {
       a.push(p)
     }
     this.updateSignals(dt)
+    this.depthAt = ctx.depthAt ?? null
+    this.updateResponders(ctx.night ?? 0, dt)
     // repaint the pools of light on the ground once lamps have gone dark or fallen (not every frame)
     if (this.lampMapDirty && this.time - (this.lampMapT ?? -9) > 1) {
       this.lampMapDirty = false
@@ -863,7 +1415,7 @@ export class CityLife {
     c.state = 'abandoned'
     c.halt = true
     const [rx, rz] = right(c.dir)
-    let n = Math.min(c.occupants, c.type === 'bus' || c.type === 'schoolbus' ? 6 : 3)
+    let n = Math.min(c.occupants, c.type === 'bus' || c.type === 'schoolbus' || c.type === 'jeepney' ? 6 : 3)
     for (const p of this.peds) {
       if (n <= 0) break
       if (p.mode !== 'reserve') continue
@@ -942,7 +1494,10 @@ export class CityLife {
         // a moving car's suspension hides about one intensity unit (MMI VII: "noticed by persons driving")
         c.fear = Math.max(c.fear - dt * 0.01, Math.min(1, fearOfShaking(here * 0.5) * c.trait))
         c.halt = c.fear > 0.45 || here > 0.25 || (c.halt && c.fear > 0.3)
-        if (c.halt) desired = 0
+        // an emergency vehicle coming through: pull over and let it pass
+        if (this.yieldTo(c)) c.yieldT = this.time + 2.5
+        const yielding = c.yieldT > this.time
+        if (c.halt || yielding) desired = 0
         else if (c.fear > 0.15 || here > 0.02) desired = c.max * 0.5
         else if (ctx.quake && ctx.quakeT > 0) desired = c.max * 0.6 // cracked roads, debris, signals out
         // most drivers stay with their cars; they get out and run when something collapses right beside them, or in sheer terror
@@ -966,7 +1521,8 @@ export class CityLife {
           const r = Math.random()
           c.planK = nk
           c.planDir = r < 0.6 ? c.dir : r < 0.8 ? (c.dir + 1) % 4 : (c.dir + 3) % 4
-          if (this.deadAhead(this.turnExit(nk, c.dir, c.planDir), c.planDir)) c.planDir = c.dir
+          const out = this.turnExit(nk, c.dir, c.planDir)
+          if (this.deadAhead(out, c.planDir) || this.noEntry[out]) c.planDir = c.dir
         }
         // approaching an intersection: signal, then right of way
         if (inter[nk] && !inter[c.k]) {
@@ -980,7 +1536,38 @@ export class CityLife {
             desired = Math.min(desired, Math.sqrt(2 * 5.5 * stopAt))
             if (c.t >= 0.42) desired = 0
           } else c.gateWait = 0
-        } else if (blocked[nk]) desired = Math.min(desired, Math.sqrt(2 * 5.5 * Math.max(0, (0.42 - c.t) * c.path.len)))
+        } else if (blocked[nk]) {
+          desired = Math.min(desired, Math.sqrt(2 * 5.5 * Math.max(0, (0.42 - c.t) * c.path.len)))
+          // stopped short of a closure that appeared ahead: turn round here rather than wait
+          if (c.speed < 0.3 && c.wait > 3 && !c.halt && !c.path.turn) {
+            this.enterCell(c, c.k, c.dir, { x: c.x, z: c.z })
+            c.t = 0
+            c.wait = 0
+          }
+        }
+        // a narrowed street: single file past the obstruction, a side at a time
+        if (this.simNarrow(c.k) || this.simNarrow(nk)) desired = Math.min(desired, 4)
+        if (c.passGen === this.stretchGen && c.passS >= 0) {
+          if (this.stretchOf[c.k] === c.passS) c.passIn = true
+          else if (c.passIn) {
+            this.stretches[c.passS]?.admitted.delete(c)
+            c.passS = -1
+          }
+        }
+        {
+          // the stretch ahead: the next cell, or the cell past the junction ahead
+          let entry = -1
+          if (!inter[c.k] && !inter[nk] && this.stretchOf[nk] >= 0 && this.stretchOf[c.k] !== this.stretchOf[nk]) entry = nk
+          else if (inter[nk] && !inter[c.k]) {
+            const out = c.planK === nk ? this.turnExit(nk, c.dir, c.planDir) : this.beyond(nk, c.dir)
+            if (this.stretchOf[out] >= 0) entry = out
+          }
+          const S = this.stretchAt(entry)
+          if (S && !this.mayPass(c, S, entry)) {
+            desired = Math.min(desired, Math.sqrt(2 * 5.5 * Math.max(0, (0.42 - c.t) * c.path.len)))
+            if (c.t >= 0.42) desired = 0
+          }
+        }
         if (desired < 0.3 && c.speed < 0.3) c.wait += dt
         else c.wait = 0
         if (c.wait > 90) this.respawn(c) // last resort: wreckage has sealed the road
@@ -1005,7 +1592,8 @@ export class CityLife {
         if (c.exiting) c.fade = Math.min(c.fade ?? 1, clamp((1 - c.t) / 0.7, 0, 1))
         const pt = this.pathPoint(c.path, Math.min(1, c.t))
         // pulling over: ease toward the kerb while stopped, back out when moving off
-        c.pull += ((c.halt ? 1 : 0) - c.pull) * Math.min(1, dt * (c.speed > 0.5 || !c.halt ? 1.6 : 0.8))
+        const over = c.halt || c.yieldT > this.time
+        c.pull += ((over ? 1 : 0) - c.pull) * Math.min(1, dt * (c.speed > 0.5 || !over ? 1.6 : 0.8))
         const [px, pz] = right(c.dir)
         const kerb = c.path.turn || inter[c.k] ? 0 : c.pull * 1.2
         c.x = pt.x + px * kerb
@@ -1083,6 +1671,380 @@ export class CityLife {
     for (const m of touched) m.instanceColor.needsUpdate = true
     for (const m of fading) m.userData.fade.needsUpdate = true
     this.carLights.geometry.attributes.position.needsUpdate = true
+  }
+
+  // ------------------------------------------------------------ response units
+  /** Where to find the response: source() → { ops (Operations), t (simulation seconds) } or null. */
+  attachResponders(source) {
+    this.respSource = source
+  }
+
+  /** Show a replay frame's units (respondersFrame), or the live ones (null). */
+  showResponders(frame) {
+    if (!frame) {
+      this.respView = null
+      return
+    }
+    const out = []
+    for (let q = 0; q + 5 < frame.length + 1; q += 6) out.push({ type: RESPONDERS[frame[q]], x: frame[q + 1], z: frame[q + 2], yaw: frame[q + 3], moving: frame[q + 4] > 0, lights: frame[q + 5] > 0, id: q })
+    this.respView = out
+  }
+
+  /** The units on the map now, compactly, for the replay: per unit type, x, z, yaw, moving, lights. */
+  respondersFrame() {
+    const P = this.respPoses
+    const f = new Float32Array(P.length * 6)
+    P.forEach((p, q) => f.set([RESPONDERS.indexOf(p.type), p.x, p.z, p.yaw, p.moving ? 1 : 0, p.lights ? 1 : 0], q * 6))
+    return f
+  }
+
+  /** Is an emergency vehicle with its lights on coming past car c? */
+  yieldTo(c) {
+    for (const r of this.respMoving) if (Math.abs(r.x - c.x) < YIELD_R && Math.abs(r.z - c.z) < YIELD_R) return true
+    return false
+  }
+
+  /**
+   * Every unit out of its base, as { type, x, z, yaw, moving, lights }.
+   * The simulation runs far faster than the traffic, so a unit isn't drawn
+   * where the simulation's clock puts it. Each drawn vehicle drives itself
+   * like a car (accelerating, braking for corners) at the traffic's pace,
+   * from wherever it is to wherever the simulation's unit is heading now,
+   * along the simulation's own routing; it parks at the kerb when it gets
+   * there. It never jumps: at the fastest speeds it trails behind its unit,
+   * turning for the next place before it reaches the last.
+   * Units waiting in their base, lost, or outside the district aren't drawn.
+   */
+  responderPoses(dt) {
+    const src = this.respSource?.()
+    const drive = (this.respDrive ??= new Map())
+    if (!src?.ops) {
+      drive.clear()
+      return []
+    }
+    const { ops, t } = src
+    const out = []
+    // kerb spots keep their unit while it's parked there
+    const parked = new Set()
+    for (const V of drive.values()) if (V.slot && (!V.path || V.toSpot)) parked.add(V.slot.key)
+    const park = (V, k, b, type) => {
+      if (V.slot && V.slot.k === k) return V.slot
+      if (V.slot) parked.delete(V.slot.key)
+      V.slot = this.slotPose(k, b, type, parked)
+      if (V.slot) V.slot.k = k
+      return V.slot
+    }
+    const version = ops.roads?.version ?? 0
+    for (const u of ops.units) {
+      let V = drive.get(u.id)
+      if (u.lost || u.state === 'lost' || u.state === 'outside') {
+        drive.delete(u.id)
+        continue
+      }
+      const R = u.route
+      // a road crew's amber lights are on while it works, not for right of way on the way there
+      const lights = u.state !== 'return' && u.state !== 'idle' && !(u.type === 'crew' && u.state === 'enroute')
+      if (!V) {
+        // not on the map yet: it comes out of its base (or in from the edge of the district) when the simulation sends it
+        if (u.state === 'idle' || !R || R.cells.length < 2) {
+          if (u.state === 'idle') continue
+          drive.set(u.id, (V = { cell: u.cell, path: null, s: 0, v: 0, goal: null }))
+        } else drive.set(u.id, (V = { cell: R.cells[0], path: null, s: 0, v: 0, goal: null }))
+      }
+      // waiting to turn out: parked at its base
+      if (!V.path && R && t < R.times[0] && V.cell === R.cells[0]) {
+        const p = park(V, V.cell, u.home, u.type)
+        if (p) {
+          out.push({ type: u.type, ...p, moving: false, lights, id: u.id })
+          V.x = p.x
+          V.z = p.z
+        }
+        continue
+      }
+      // where it's heading now, and the way there from where it is
+      const dest = u.state === 'idle' ? u.home : (u.target ?? u.home)
+      const fieldState = u.state === 'idle' ? 'return' : u.state === 'return' ? 'return' : u.state === 'enroute' ? 'enroute' : 'transport'
+      const goal = `${dest?.id ?? -1}:${fieldState}:${version}`
+      if (goal !== V.goal && dest) {
+        V.goal = goal
+        const here = V.path ? this.cellOf(V.x, V.z) : V.cell
+        const f = ops.fieldFor(u.type, dest, fieldState)
+        const from = f.time[here] < Infinity ? here : f.time[V.cell] < Infinity ? V.cell : -1
+        const cells = []
+        for (let k = from; k >= 0 && cells.length < GRID * GRID; k = f.from[k]) {
+          // a crew that walks in over rubble leaves its vehicle where the rubble starts
+          if (fieldState === 'enroute' && cells.length && ops.roads?.closed[k]) break
+          cells.push(k)
+        }
+        if (cells.length > 1) {
+          // from exactly where it is (parked at the kerb, or partway along its last path)
+          V.path = this.routePath(cells, V.x != null ? [V.x, V.z] : null)
+          if (V.slot) parked.delete(V.slot.key)
+          V.slot = null
+          V.toSpot = false
+          V.s = 0
+          V.v = Math.min(V.v, 5)
+        } else if (cells.length === 1) {
+          // already there: on the move, it pulls in to the kerb once it stops
+          if (V.path) V.path.end = cells[0]
+          else V.cell = cells[0]
+        }
+        // no way from here (the street just closed behind it): it carries on as it was
+      }
+      if (V.path) {
+        const p = this.drivePath(V, V.path, dt)
+        V.x = p.x
+        V.z = p.z
+        if (V.s >= V.path.len - 0.01) {
+          const C = V.path.end
+          V.cell = C != null ? C : this.cellOf(p.x, p.z)
+          V.path = null
+          V.v = 0
+          // then into its spot at the kerb, if that's further along the street
+          const home = u.state === 'idle' || u.state === 'return'
+          const spot = home ? null : park(V, V.cell, dest, u.type)
+          if (spot && !V.toSpot && Math.hypot(spot.x - p.x, spot.z - p.z) > 1.5) {
+            const pts = [[p.x, p.z], [spot.x, spot.z]]
+            const len = Math.hypot(spot.x - p.x, spot.z - p.z)
+            V.path = { pts, cum: [0, len], lim: [0, 0], len, end: V.cell }
+            V.s = 0
+            V.toSpot = true
+            out.push({ type: u.type, ...p, moving: true, lights, id: u.id })
+            continue
+          }
+          V.toSpot = false
+        } else {
+          out.push({ type: u.type, ...p, moving: true, lights, id: u.id })
+          continue
+        }
+      }
+      // arrived: home again (gone in), or parked at the kerb where it's working
+      if (u.state === 'idle' || u.state === 'return') {
+        if (u.state === 'idle') drive.delete(u.id)
+        continue
+      }
+      const p = park(V, V.cell, dest, u.type)
+      if (p) {
+        out.push({ type: u.type, ...p, moving: false, lights, id: u.id })
+        V.x = p.x
+        V.z = p.z
+      }
+    }
+    return out
+  }
+
+  /** A route's cells as a lane line a driver follows: points, cumulative lengths, and a speed limit at each point. */
+  routePath(C, start = null) {
+    const cen = (k) => [cellToWorld(k % GRID), cellToWorld((k - (k % GRID)) / GRID)]
+    const laneOf = (k) => (this.net.kind[k] === AVENUE ? 2.4 : LANE)
+    const edge = (a, b) => {
+      const [ax, az] = cen(a)
+      const [bx, bz] = cen(b)
+      const [rx, rz] = right(dirOf(bx - ax, bz - az))
+      const lane = laneOf(a)
+      return [(ax + bx) / 2 + rx * lane, (az + bz) / 2 + rz * lane]
+    }
+    const end = (q) => {
+      const a = q === 0 ? C[0] : C[C.length - 2]
+      const b = q === 0 ? C[1] : C[C.length - 1]
+      const [ax, az] = cen(a)
+      const [bx, bz] = cen(b)
+      const [rx, rz] = right(dirOf(bx - ax, bz - az))
+      const [cx, cz] = cen(C[q])
+      return [cx + rx * laneOf(C[q]), cz + rz * laneOf(C[q])]
+    }
+    const pts = [end(0)]
+    for (let q = 0; q + 1 < C.length; q++) {
+      const e = edge(C[q], C[q + 1])
+      if (q > 0) {
+        const prev = edge(C[q - 1], C[q])
+        pts.push([(prev[0] + e[0]) / 2, (prev[1] + e[1]) / 2])
+      }
+      pts.push(e)
+    }
+    pts.push(end(C.length - 1))
+    if (start && Math.hypot(start[0] - pts[1][0], start[1] - pts[1][1]) < 40) pts[0] = start
+    const cum = [0]
+    for (let q = 1; q < pts.length; q++) cum.push(cum[q - 1] + Math.hypot(pts[q][0] - pts[q - 1][0], pts[q][1] - pts[q - 1][1]))
+    // slow for the turns, and to a stop at the end
+    const lim = pts.map((p, q) => {
+      if (q === 0 || q === pts.length - 1) return 0
+      const a = Math.atan2(p[1] - pts[q - 1][1], p[0] - pts[q - 1][0])
+      const b = Math.atan2(pts[q + 1][1] - p[1], pts[q + 1][0] - p[0])
+      const turn = Math.abs(((b - a + 3 * Math.PI) % (2 * Math.PI)) - Math.PI)
+      return turn > 0.3 ? 5.5 : RESP_CRUISE
+    })
+    return { pts, cum, lim, len: cum[cum.length - 1], end: C[C.length - 1] }
+  }
+
+  /** Move unit V along path P for dt (accelerating, braking for what's ahead); its pose there. */
+  drivePath(V, P, dt) {
+    const { pts, cum, lim } = P
+    let i = 0
+    while (i + 2 < cum.length && cum[i + 1] <= V.s) i++
+    // the fastest it can go and still slow in time for every limit within braking range
+    let cap = RESP_CRUISE
+    for (let q = i + 1; q < cum.length && cum[q] - V.s < 60; q++) cap = Math.min(cap, Math.sqrt(lim[q] ** 2 + 2 * RESP_BRAKE * Math.max(0, cum[q] - V.s)))
+    if (this.depthAt) {
+      const d = this.depthAt(this.cellOf(pts[i][0], pts[i][1]))
+      if (d > 0.3) cap = Math.min(cap, 6) // through floodwater (or a boat), slowly
+    }
+    V.v = V.v < cap ? Math.min(cap, V.v + RESP_ACCEL * dt) : cap
+    V.s = Math.min(P.len, V.s + Math.max(V.v, 0.8) * dt)
+    while (i + 2 < cum.length && cum[i + 1] <= V.s) i++
+    const a = pts[i]
+    const b = pts[i + 1]
+    const f = clamp((V.s - cum[i]) / Math.max(1e-6, cum[i + 1] - cum[i]), 0, 1)
+    const x = a[0] + (b[0] - a[0]) * f
+    const z = a[1] + (b[1] - a[1]) * f
+    // ease the heading round the corner rather than snapping at each point
+    let yaw = Math.atan2(-(b[1] - a[1]), b[0] - a[0])
+    if (V.yaw != null) {
+      const d = ((yaw - V.yaw + 3 * Math.PI) % (2 * Math.PI)) - Math.PI
+      yaw = V.yaw + d * Math.min(1, dt * 8)
+    }
+    V.yaw = yaw
+    return { x, z, y: this.surfaceAt(this.cellOf(x, z), x, z), yaw }
+  }
+
+  /**
+   * A parking spot at the kerb on building b's side, as near cell k as there is
+   * one: one vehicle to a 10 m stretch of kerb, only where the kerb is straight
+   * (never across a junction or a side street, never off the road). Null if
+   * every spot nearby is taken.
+   */
+  slotPose(k, b, type, parked) {
+    const ci = k % GRID
+    const cj = (k - ci) / GRID
+    let sx = 0
+    let sz = 0
+    // the kerb is across the street: which way the street runs decides the side
+    const isRoad = (i, j) => i >= 0 && j >= 0 && i < GRID && j < GRID && !!this.road[idx(i, j)]
+    const ew = isRoad(ci - 1, cj) || isRoad(ci + 1, cj)
+    const ns = isRoad(ci, cj - 1) || isRoad(ci, cj + 1)
+    const vx = b ? b.cx - cellToWorld(ci) : 0
+    const vz = b ? b.cz - cellToWorld(cj) : 1
+    if (ew && !ns) sz = Math.sign(vz) || 1
+    else if (ns && !ew) sx = Math.sign(vx) || 1
+    else if (Math.abs(vx) > Math.abs(vz)) sx = Math.sign(vx) || 1
+    else sz = Math.sign(vz) || 1
+    const ax = -sz // along the kerb
+    const az = sx
+    const ok = (i, j) => {
+      if (i < 0 || j < 0 || i >= GRID || j >= GRID) return false
+      const kk = idx(i, j)
+      if (!this.road[kk] || this.net.kind[kk] === JUNCTION || this.roads?.closed?.[kk]) return false
+      const si = i + sx
+      const sj = j + sz
+      // the kerb side must be the edge of the road, not another lane or a side street
+      return !(si >= 0 && sj >= 0 && si < GRID && sj < GRID && this.road[idx(si, sj)])
+    }
+    for (let m = 0; m <= 8; m++) {
+      for (const sg of m ? [1, -1] : [1]) {
+        const i = ci + ax * m * sg
+        const j = cj + az * m * sg
+        if (!ok(i, j)) continue
+        const key = idx(i, j) * 4 + dirOf(sx, sz)
+        if (parked.has(key)) continue
+        parked.add(key)
+        const x = cellToWorld(i) + sx * PARK_OFF
+        const z = cellToWorld(j) + sz * PARK_OFF
+        return { x, z, y: this.surfaceAt(this.cellOf(x, z), x, z), yaw: Math.atan2(-az, ax), key }
+      }
+    }
+    // no kerb on that side (or it's full): try the other side of the street once
+    if (b && !b.flipped) return this.slotPose(k, { cx: 2 * cellToWorld(ci) - b.cx, cz: 2 * cellToWorld(cj) - b.cz, flipped: true }, type, parked)
+    return null
+  }
+
+  /** The road, or the water over it (for a boat). */
+  surfaceAt(k, x, z) {
+    const g = this.heightAt(k, x, z)
+    const d = this.depthAt ? this.depthAt(k) : 0
+    return d > 0.3 ? this.world.groundAt(x, z) + d : g
+  }
+
+  /** Draw the units and flash their beacons. */
+  updateResponders(night, dt) {
+    const poses = this.respView ?? this.responderPoses(dt)
+    this.respPoses = poses
+    this.respMoving = poses.filter((p) => p.moving && p.lights)
+    for (const type of RESPONDERS) {
+      const spots = []
+      for (const p of poses) if (p.type === type) spots.push({ x: p.x, y: p.y ?? this.surfaceAt(this.cellOf(p.x, p.z), p.x, p.z), z: p.z, yaw: p.yaw, color: '#ffffff' })
+      const name = `resp_${type}`
+      if (!spots.length && !this[name]) continue
+      this.placeInstances(name, (cap) => this.responderMesh(type, cap), spots)
+    }
+    // beacons: two lamps per unit, flashing in turn, seen by day and by night
+    const n = poses.length * 2
+    if (!this.beacons || this.beacons.userData.cap < n) {
+      if (this.beacons) {
+        this.group.remove(this.beacons)
+        this.beacons.geometry.dispose()
+      }
+      const cap = Math.max(32, 2 ** Math.ceil(Math.log2(n + 1)))
+      const g = new THREE.BufferGeometry()
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage))
+      g.setAttribute('aCol', new THREE.BufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage))
+      g.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(cap).fill(4.2), 1))
+      this.beacons = new THREE.Points(g, lightsMaterial())
+      this.beacons.frustumCulled = false
+      this.beacons.userData.cap = cap
+      this.group.add(this.beacons)
+    }
+    const pos = this.beacons.geometry.attributes.position
+    const col = this.beacons.geometry.attributes.aCol
+    poses.forEach((p, q) => {
+      const [h0, fwd] = BEACON[p.type]
+      const h = this.beaconH?.[p.type] ?? h0
+      const fx = Math.cos(p.yaw)
+      const fz = -Math.sin(p.yaw)
+      const y = (p.y ?? this.surfaceAt(this.cellOf(p.x, p.z), p.x, p.z)) + h
+      const on = Math.sin(this.time * 13 + (p.id ?? q) * 1.7) > 0
+      for (const side of [0, 1]) {
+        const lat = side ? 0.55 : -0.55
+        const lit = p.lights && on === !!side
+        pos.setXYZ(q * 2 + side, p.x + fx * fwd - fz * lat, lit ? y : -100, p.z + fz * fwd + fx * lat)
+        col.setXYZ(q * 2 + side, ...BEACON_COL[p.type][side])
+      }
+    })
+    for (let q = n; q < this.beacons.userData.cap; q++) pos.setXYZ(q, 0, -100, 0)
+    pos.needsUpdate = true
+    col.needsUpdate = true
+    this.beacons.material.uniforms.uNight.value = Math.max(0.75, night)
+  }
+
+  /** Swaps in the Blender-made vehicles; units already drawn are rebuilt with them. */
+  setResponderModels(models) {
+    this.respModels = models
+    for (const t of RESPONDERS) {
+      const mesh = this[`resp_${t}`]
+      if (!mesh || !models[t]) continue
+      this.group.remove(mesh)
+      mesh.dispose()
+      this[`resp_${t}`] = null
+    }
+  }
+
+  responderMesh(type, cap) {
+    const bm = this.respModels?.[type]
+    const km = bm ?? (type === 'ambulance' ? this.models?.cars?.ambulance?.geometry : null)
+    const geo = km ? km.clone() : responderGeometry(type)
+    geo.setAttribute('aFade', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count).fill(1), 1))
+    // the beacons sit just above the roof of whichever model is used
+    geo.computeBoundingBox()
+    ;(this.beaconH ??= {})[type] = geo.boundingBox.max.y + 0.2
+    const mat = km ? vehicleModelMaterial(this.world.envTexture) : vehicleMaterial(this.world.envTexture)
+    // never faded, so drawn solid: smoke and dust in front of a unit cover it
+    const compile = mat.onBeforeCompile
+    mat.onBeforeCompile = (sh, r) => {
+      compile(sh, r)
+      mat.transparent = false
+    }
+    mat.transparent = false
+    this.world.trackEnv?.(mat)
+    return new THREE.InstancedMesh(geo, mat, cap)
   }
 
   /** Distance to the nearest vehicle in our path (bumper to bumper), and which one. */
@@ -1220,7 +2182,13 @@ export class CityLife {
     const i = k % GRID
     const j = (k - i) / GRID
     const back = (inDir + 2) % 4
-    const opts = [0, 1, 2, 3].filter((d) => d !== back && carOut[k] & (1 << d) && !blocked[idx(i + DIRS[d][0], j + DIRS[d][1])])
+    const noEntry = this.noEntry
+    // not into a closed cell, nor into a closed block from outside it
+    const opts = [0, 1, 2, 3].filter((d) => {
+      if (d === back || !(carOut[k] & (1 << d))) return false
+      const nk = idx(i + DIRS[d][0], j + DIRS[d][1])
+      return !blocked[nk] && (noEntry[k] || !noEntry[nk])
+    })
     if (entering) {
       c.entryDir = inDir
       c.exitDir = c.planK === k ? c.planDir : inDir
@@ -1235,7 +2203,7 @@ export class CityLife {
     if (exits.length && (!opts.length || Math.random() < 0.6)) {
       dir = exits[Math.floor(Math.random() * exits.length)]
       c.exiting = true
-    } else if (!opts.length) dir = carOut[k] & (1 << back) ? back : inDir
+    } else if (!opts.length) dir = carOut[k] & (1 << back) || noEntry[k] ? back : inDir // in a closed block, even a one-way street is driven back out
     else if (inter[k]) {
       if (opts.includes(c.exitDir)) dir = c.exitDir
       else if (!opts.includes(inDir)) dir = c.exitDir = pickFrom[Math.floor(Math.random() * pickFrom.length)]
@@ -1253,12 +2221,24 @@ export class CityLife {
     else if (dir !== inDir) c.lane = dir === (inDir + 1) % 4 ? 0 : 1 // right turns into the kerb lane, left into the inner lane
     else if (net.kind[k] === AVENUE && Math.random() < 0.12 && this.laneFree(c, k, next, dir, 1 - c.lane)) c.lane = 1 - c.lane // occasional, gradual lane change
     else if (net.kind[prevK] !== AVENUE && net.kind[k] === AVENUE) c.lane = Math.random() < 0.5 ? 0 : 1
+    // squeeze past a narrowing on an avenue: into the lane away from it
+    const tight = this.clearLane(next, dir) ? next : this.clearLane(k, dir) ? k : -1
+    if (avenueAhead && tight >= 0) {
+      const [rx0, rz0] = right(dir)
+      const [sx0, sz0] = DIRS[this.roads.side[tight]]
+      c.lane = rx0 * sx0 + rz0 * sz0 > 0 ? 1 : 0 // obstruction on the right: the inner lane
+    }
     const offOut = avenueAhead ? (c.lane ? -2.4 : 1.1) : LANE
     const [ex, ez] = DIRS[dir]
     const [rx, rz] = right(dir)
     const cx = cellToWorld(i)
     const cz = cellToWorld(j)
-    const p3 = { x: cx + ex * CELL * 0.5 + rx * offOut, z: cz + ez * CELL * 0.5 + rz * offOut }
+    let p3 = { x: cx + ex * CELL * 0.5 + rx * offOut, z: cz + ez * CELL * 0.5 + rz * offOut }
+    // single file on a two-way street: the middle of the lane that's left
+    if (!avenueAhead && tight >= 0) {
+      const off = this.clearLane(tight, dir)
+      p3 = { x: cx + ex * CELL * 0.5 + off.x, z: cz + ez * CELL * 0.5 + off.z }
+    }
     if (!p0) {
       const [qx, qz] = right(inDir)
       const off = this.laneOffset(k, c.lane)
@@ -1364,7 +2344,7 @@ export class CityLife {
     let e = null
     for (let tries = 0; tries < 12 && E.length; tries++) {
       const cand = E[Math.floor(Math.random() * E.length)]
-      if (this.blocked[cand.k]) continue
+      if (this.blocked[cand.k] || this.noEntry[cand.k]) continue
       const x = cellToWorld(cand.k % GRID)
       const z = cellToWorld(Math.floor(cand.k / GRID))
       if (this.cars.some((o) => o !== c && o.state !== 'exit' && Math.abs(o.x - x) < 12 && Math.abs(o.z - z) < 12)) continue

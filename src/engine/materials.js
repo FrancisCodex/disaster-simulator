@@ -95,9 +95,10 @@ export function makeDetailMaterial({ uBld, envMap }) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.8, metalness: 0.0, envMap, envMapIntensity: 0.35 })
   mat.onBeforeCompile = (shader) => {
     injectParts(shader, uBld, true)
+    // aShade: a modelled detail's own shading (a dark railing on a pale slab), white on the plain shapes
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vTint;')
-      .replace(PARTS_PLACED, 'vec4 dT = bldTexel(6);\nvTint = mix(iColor.rgb, dT.rgb, dT.a);')
+      .replace('#include <common>', '#include <common>\nattribute vec3 aShade;\nvarying vec3 vTint;')
+      .replace(PARTS_PLACED, 'vec4 dT = bldTexel(6);\nvTint = mix(iColor.rgb, dT.rgb, dT.a) * aShade;')
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vTint;')
       .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= vTint;')

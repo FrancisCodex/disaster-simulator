@@ -663,6 +663,7 @@ export const COSTS = {
   mangroveCell: 0.015, // $M per 10 × 10 m planted (and grown)
   riverGate: 9,
   relocateHousehold: 0.012, // $M per household: land, compensation, moving
+  staging: 0.3, // $M: a staging point for outside crews: signs, lighting, radio, agreements with the neighbours
 }
 
 export const LEVEE_HEIGHT = 3
@@ -682,6 +683,10 @@ export const WIND_MEASURES = {
 }
 // River level alarms (m relative to the banks), after Marikina's gauge: warning, prepare, forced evacuation
 export const RIVER_ALARMS = [-2.5, -1.5, -0.5]
+
+/** The city's fire stations, standing: what the Response upgrades are priced by. */
+const stationsOf = (city) => city.buildings.filter((b) => b.type === 'fire' && !b.removed).length
+const perStation = (city, each) => Math.round(Math.max(1, stationsOf(city)) * each * 10) / 10
 
 export const UPGRADES = {
   floodWarning: {
@@ -817,11 +822,65 @@ export const UPGRADES = {
     program: { tool: 'retrofit', share: 1, types: ['hospital', 'school', 'fire', 'shelter'], full: true },
     disaster: 'quake',
   },
+  // the response: more and better-equipped units, bought before the disaster (operations.js).
+  // Priced per station; first estimates (verify).
+  extraEngines: {
+    name: 'More fire engines',
+    desc: 'One more engine at every fire station for each level: the truck, its equipment, and crews to run it around the clock. More fires and collapses get a crew in the first hours.',
+    cost: (city) => perStation(city, 1),
+    max: 2,
+    disaster: 'both',
+    group: 'Response',
+  },
+  usarTeam: {
+    name: 'Collapse rescue (USAR) team',
+    desc: 'The rescue squads train and equip to the INSARAG standard for collapsed buildings (search dogs, cameras, cutting and lifting gear): each digs people out twice as fast. A town without a rescue squad gets one at its main station.',
+    cost: (city) => (city.type === 'rural' ? 1.5 : 4),
+    disaster: 'quake',
+    group: 'Response',
+  },
+  waterTanks: {
+    name: 'Emergency water for firefighting',
+    desc: 'Underground fire cisterns every few blocks (Tokyo keeps thousands of 40–100 m³ tanks) and portable hose to draw on them: when the quake breaks the water mains, engines keep most of their water instead of half.',
+    cost: (city) => Math.round(city.urbanCells * 0.0012 * 10) / 10,
+    disaster: 'quake',
+    group: 'Response',
+  },
+  extraBoats: {
+    name: 'More rescue boats',
+    desc: 'Two more flood-rescue boats, with trailers and trained crews, at every fire station for each level. Each carries 4 people a trip.',
+    cost: (city) => perStation(city, 0.15),
+    max: 2,
+    disaster: 'typhoon',
+    group: 'Response',
+  },
+  extraCrews: {
+    name: 'More road-clearing crews',
+    desc: 'A second public-works crew (a loader, a tipper truck and a chainsaw team) at every fire station, to reopen streets blocked by rubble, fallen trees and poles.',
+    cost: (city) => perStation(city, 0.5),
+    disaster: 'both',
+    group: 'Response',
+  },
+}
+
+/** Does upgrade U apply to this disaster? */
+export const upgradeFor = (U, disaster) => U.disaster === disaster || U.disaster === 'both'
+
+/** What the player prepared for the response, from the upgrades bought and the staging point placed (QuakeSim's `response`). */
+export function responsePrep(upgrades, city) {
+  return {
+    engines: upgrades.extraEngines || 0,
+    usar: !!upgrades.usarTeam,
+    tanks: !!upgrades.waterTanks,
+    crews: upgrades.extraCrews ? 1 : 0,
+    staging: city.staging ? city.staging.j * GRID + city.staging.i : -1,
+  }
 }
 
 export const SPEEDS = [
-  { label: '1 min/s', mult: 60 },
-  { label: '5 min/s', mult: 300 },
-  { label: '15 min/s', mult: 900 },
-  { label: '1 h/s', mult: 3600 },
+  // pace: how much faster the traffic, people and response units move than in real time
+  { label: '1 min/s', mult: 60, pace: 2 },
+  { label: '5 min/s', mult: 300, pace: 3 },
+  { label: '15 min/s', mult: 900, pace: 4 },
+  { label: '1 h/s', mult: 3600, pace: 6 },
 ]

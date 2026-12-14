@@ -17,6 +17,7 @@ import {
   roofKind,
   COSTS,
   UPGRADES,
+  responsePrep,
   SPEEDS,
   LEVEE_HEIGHT,
   POND_DEPTH,
@@ -28,7 +29,9 @@ import {
 } from './config.js'
 import { DEFAULT_PLAN, SUGGESTED_PLAN } from './evacPlan.js'
 import { generateCity, addBuilding, idx, occupancyAt, cityStats, cellToWorld } from './cityGen.js'
-import { Rng, clamp, lerp, smoothstep } from './math.js'
+import { RUBBLE, SLIDE, POLE } from './roadState.js'
+import { clearHours } from './operations.js'
+import { Rng, clamp, lerp, smoothstep, fmtPeople } from './math.js'
 import { World, sheddingFacade } from './world.js'
 import { FloodSim, forecastRiverPeak, GATE_SURGE, GATE_PUMP } from './floodSim.js'
 import { floodMap, depthColor, LENS_GREY } from './floodMap.js'
@@ -38,7 +41,8 @@ import { hazardForecast, CG_SHARE } from './stormHazards.js'
 import { StormRun } from './stormRun.js'
 import { ShadowRuns } from './stormShadow.js'
 import { typhoonReport, PEOPLE_UPGRADES } from './stormReport.js'
-import { QuakeSim, demand, mediansFor, damageProbs, collapseProb, cellOfBuilding, soilName, rockPgaAt, withGeometry, quakeAzimuth, shapeOf, dsFromD, compass, groundPeriod, buildingPeriod, resonance, softStoreyOf } from './quakeSim.js'
+import { responseReport } from './responseReport.js'
+import { QuakeSim, demand, mediansFor, damageProbs, collapseProb, cellOfBuilding, soilName, rockPgaAt, withGeometry, quakeAzimuth, shapeOf, dsFromD, compass, groundPeriod, buildingPeriod, resonance, softStoreyOf, STAGING_SAVES } from './quakeSim.js'
 import { siteDistances } from './quakePhysics.js'
 
 /**
@@ -137,6 +141,7 @@ export const TOOLS = [
   { key: 'isolate', name: 'Base isolation', group: 'Quake', icon: '🛞', desc: 'Put the building on seismic isolators. Very effective, very expensive.' },
   { key: 'softstorey', name: 'Brace soft storey', group: 'Quake', icon: '🏗️', desc: 'Add steel frames or shear walls to an open shopfront ground floor (the LA / San Francisco soft-storey retrofit). Cheap: only the ground floor is worked on.' },
   { key: 'anchor', name: 'Anchor facade', group: 'Quake', icon: '🧷', desc: 'Tie back brick facades and parapets, film the glass. Stops most of the falling masonry and glass that kills people in the street (Christchurch 2011).' },
+  { key: 'staging', name: 'Staging point', group: 'Response', icon: '🚩', desc: `A place on a street where crews from neighbouring towns report after a disaster, agreed and signposted beforehand: they arrive about ${STAGING_SAVES * 60} minutes sooner and set out from there instead of the district's edge. Put it on a wide street that stays open, near where help will be needed. One per city: placing it again moves it.`, size: [1, 1], disaster: 'quake' },
 ]
 
 export const BUILDING_TOOLS = ['retrofit', 'isolate', 'elevate', 'softstorey', 'anchor', 'straps', 'fixings', 'shutters', 'rod']
@@ -158,6 +163,11 @@ const SPEND_GROUP = {
   apartment: 'demolish',
   quakeWarning: 'warning',
   gasShutoff: 'gas',
+  extraEngines: 'response',
+  usarTeam: 'response',
+  waterTanks: 'response',
+  extraCrews: 'response',
+  staging: 'response',
 }
 // fraction of a building's value lost in each damage state (slight … complete), after HAZUS
 const LOSS_RATIO = [0.02, 0.1, 0.5, 1]
@@ -376,6 +386,62 @@ export class Game {
     this.emit()
   }
 
+  /** The response as the operations panel shows it (Operations.view), or null before there is one. */
+  opsView() {
+    const ops = (this.run ?? this.quake)?.ops
+    if (!ops) return null
+    const v = ops.view(this.simTime)
+    const name = (b) => (b ? (b.type === 'road' ? 'Blocked road' : b.type === 'civic' ? 'City hall' : BUILDING_TYPES[b.type]?.name ?? b.type) : 'outside the district')
+    const at = (k) => (k >= 0 ? { x: cellToWorld(k % GRID), z: cellToWorld(Math.floor(k / GRID)) } : null)
+    const R = ops.roads
+    const roadName = (S) => {
+      const why = new Set(S.cells.map((k) => (R.closed[k] & RUBBLE ? 'rubble' : R.closed[k] & SLIDE ? 'landslide' : R.closed[k] & POLE ? 'fallen pole' : 'fallen tree')))
+      return `${[...why].join(', ')} · ${S.cells.length} × 10 m`
+    }
+    const workLeft = (S) => Math.max(0, S.cells.reduce((h, k) => h + clearHours(R.closed[k]), 0) - S.done)
+    const drawn = new Map((this.world.life.respPoses ?? []).map((p) => [p.id, p]))
+    return {
+      incidents: v.incidents.map((i) => ({ key: i.key, kind: i.kind, bid: typeof i.b.id === 'number' ? i.b.id : null, name: i.kind === 'road' ? roadName(i.section) : name(i.b), cells: i.section ? i.section.cells.length : 0, workHours: i.section ? workLeft(i.section) : 0, x: i.b.cx, z: i.b.cz, people: i.people, waiting: i.waiting, reached: i.reached, need: i.need, have: i.have, hold: i.hold, urgent: i.urgent, types: i.types })),
+      units: v.units.map((u) => {
+        const p = drawn.get(u.id)
+        return { id: u.id, type: u.type, state: u.state, home: name(u.home), aid: u.aid, job: u.job, target: u.target ? name(u.target) : null, eta: u.eta, load: u.load, ...(p ? { x: p.x, z: p.z } : at(u.cell)) }
+      }),
+    }
+  }
+
+  /** The player sends unit `id` to incident `key` (Operations.assign); a notice says why if it can't go. */
+  assignUnit(id, key) {
+    const ops = (this.run ?? this.quake)?.ops
+    if (!ops || this.phase !== 'sim') return false
+    const u = ops.units[id]
+    const why = ops.assign(u, key)
+    if (why) this.notify(`Can't send it: ${why}.`, 'warn')
+    this.emit()
+    return !why
+  }
+
+  /** The player sends unit `id` back to its base. */
+  recallUnit(id) {
+    const ops = (this.run ?? this.quake)?.ops
+    if (!ops || this.phase !== 'sim') return
+    if (!ops.recall(ops.units[id])) this.notify("Can't recall it now: it is carrying people, or isn't in the district.", 'warn')
+    this.emit()
+  }
+
+  /** Hold incident `key` (no more units sent to it automatically) or make it a priority: patch { hold, urgent }. */
+  setIncidentOrder(key, patch) {
+    const ops = (this.run ?? this.quake)?.ops
+    if (!ops || this.phase !== 'sim') return
+    ops.setOrder(key, patch)
+    this.emit()
+  }
+
+  /** Point the camera at a spot on the map (the operations panel). */
+  lookAt(x, z) {
+    if (x == null) return
+    this.world.focus(x, z, 140)
+  }
+
   select(id) {
     this.selected = id
     this.emit()
@@ -513,6 +579,8 @@ export class Game {
         return COSTS.mangroveCell
       case 'rivergate':
         return COSTS.riverGate
+      case 'staging':
+        return this.city.staging ? 0 : COSTS.staging
       case 'pump':
         return COSTS.pump
       case 'bigpump':
@@ -623,7 +691,7 @@ export class Game {
         hl = { x: b.x, y: b.y, w: b.w, d: b.d, h: b.height + b.elevated + 1, base: b.base, color: tool === 'inspect' ? 0x93c5fd : reason ? 0xef4444 : tool === 'demolish' ? 0xf97316 : 0x4ade80 }
       } else if (tool === 'demolish') {
         const k = idx(p.i, p.j)
-        if (city.levee[k] > 0 || city.mangrove?.[k] || city.riverGate?.cells.includes(k) || city.pumps.some((q) => q.i === p.i && q.j === p.j)) hl = { x: p.i, y: p.j, w: 1, d: 1, h: 5, color: 0xf97316 }
+        if (city.levee[k] > 0 || city.mangrove?.[k] || city.riverGate?.cells.includes(k) || city.pumps.some((q) => q.i === p.i && q.j === p.j) || (city.staging?.i === p.i && city.staging?.j === p.j)) hl = { x: p.i, y: p.j, w: 1, d: 1, h: 5, color: 0xf97316 }
       }
     } else {
       const fp = this.footprint(tool, p.i, p.j)
@@ -631,6 +699,7 @@ export class Game {
       if (PAINT_TOOLS.includes(tool)) why = this.paintCheck(tool, p.i, p.j)
       else if (tool === 'pump' || tool === 'bigpump') why = this.areaFree(fp.x, fp.y, 1, 1, { allowRoad: true }) ? null : 'Blocked — needs empty land or a road'
       else if (tool === 'rivergate') why = this.gateCheck(p.i, p.j)
+      else if (tool === 'staging') why = this.stagingCheck(p.i, p.j)
       else why = this.areaFree(fp.x, fp.y, fp.w, fp.d) ? null : 'Blocked — needs empty land'
       cost = this.toolCost(tool, null, fp)
       reason = why
@@ -681,6 +750,16 @@ export class Game {
       city.pumps.push({ i: fp.x, j: fp.y, rate })
       this.world.rebuildStatic()
       this.notify(`Pump station built (${rate} m³/s)${this.upgrades.pumpGenerators ? ', with a backup generator' : ''}.`, 'good')
+      return
+    }
+    if (tool === 'staging') {
+      const why = this.stagingCheck(p.i, p.j)
+      if (why) return this.notify(why, 'bad')
+      const moved = !!city.staging
+      if (!moved && !this.pay(COSTS.staging, 'staging')) return
+      city.staging = { i: p.i, j: p.j }
+      this.world.rebuildStatic()
+      this.notify(moved ? 'Staging point moved.' : 'Staging point set up: crews from outside will report here.', 'good')
       return
     }
     if (tool === 'rivergate') {
@@ -773,6 +852,12 @@ export class Game {
         this.emit()
         return
       }
+      if (city.staging?.i === p.i && city.staging?.j === p.j) {
+        city.staging = null
+        this.world.rebuildStatic()
+        this.emit()
+        return
+      }
       const pi = city.pumps.findIndex((q) => q.i === p.i && q.j === p.j)
       if (pi >= 0) {
         city.pumps.splice(pi, 1)
@@ -792,7 +877,7 @@ export class Game {
     this.world.rebuildBuildings()
     this.world.rebuildStatic()
     this.applyColorMode()
-    this.notify(`Demolished ${BUILDING_TYPES[b.type].name.toLowerCase()}${b.residents ? ` — ${b.residents} residents need new homes` : ''}.`, 'info')
+    this.notify(`Demolished ${BUILDING_TYPES[b.type].name.toLowerCase()}${b.residents ? ` — ${fmtPeople(b.residents)} residents need new homes` : ''}.`, 'info')
   }
 
   paintLevee(e) {
@@ -857,6 +942,14 @@ export class Game {
     if (city.cellType[k] !== CELL_RIVER || city.sea[k]) return 'Click on the river, near its mouth'
     if (city.coast.shoreMean - j > 25) return 'Too far upstream: put it within 250 m of the mouth'
     if (this.gateCells(j).some((q) => city.bridge[q])) return 'There is a bridge here'
+    return null
+  }
+
+  /** Why a staging point can't go at cell (i, j), or null: it needs a street (not a bridge). */
+  stagingCheck(i, j) {
+    const k = idx(i, j)
+    if (this.city.cellType[k] !== CELL_ROAD) return 'Put it on a street'
+    if (this.city.bridge?.[k]) return 'Not on a bridge'
     return null
   }
 
@@ -978,7 +1071,7 @@ export class Game {
     this.world.rebuildBuildings()
     this.world.rebuildStatic()
     this.applyColorMode()
-    this.notify(`${targets.length} homes cleared from the danger zone: ${people.toLocaleString()} people to resettle. Build new housing on safe ground for them.`, 'good')
+    this.notify(`${targets.length} homes cleared from the danger zone: ${fmtPeople(people)} people to resettle. Build new housing on safe ground for them.`, 'good')
   }
 
   /** Apply one building measure (a tool, or a city-wide program doing the same job). */
@@ -1315,17 +1408,24 @@ export class Game {
         this.world.subsurface.build(city)
         this.world.subsurface.setQuake(this.world.subsurface.quake)
       }
-      this.quake = new QuakeSim(city, this.level, { warning: this.upgrades.quakeWarning, gasShutoff: this.upgrades.gasShutoff, startHour: settings.startHour, rng: this.rng })
+      this.quake = new QuakeSim(city, this.level, { warning: this.upgrades.quakeWarning, gasShutoff: this.upgrades.gasShutoff, startHour: settings.startHour, rng: this.rng, seed: settings.seed, response: responsePrep(this.upgrades, city) })
       // the same earthquake, run unseen on the city as it was generated: the "without preparations" in the results
       this.shadow = null
       if (this.baselineCity) {
         const base = structuredClone(this.baselineCity)
         if (SOILS[this.level.soil] !== undefined) base.soil.fill(SOILS[this.level.soil])
-        this.shadow = new QuakeSim(base, this.level, { startHour: settings.startHour, rng: new Rng((settings.seed ^ 0x5bd1e995) >>> 0) })
+        this.shadow = new QuakeSim(base, this.level, { startHour: settings.startHour, rng: new Rng((settings.seed ^ 0x5bd1e995) >>> 0), seed: settings.seed })
       }
       this.population = this.quake.population
-      this.pushLog(0, `A normal day in ${city.name}. ${stats.present.toLocaleString()} people are in the district…`, 'info')
+      this.pushLog(0, `A normal day in ${city.name}. ${fmtPeople(stats.present)} people are in the district…`, 'info')
     }
+    // the street traffic follows the streets the simulation closes
+    this.world.life.attachRoads((this.run ?? this.quake).roads)
+    // the response units, where the live simulation (not the shadow run) has them
+    this.world.life.attachResponders(() => {
+      const ops = (this.run ?? this.quake)?.ops
+      return ops ? { ops, t: this.simTime } : null
+    })
     // people on the streets and in cars are part of the population too
     this.world.life.buildFields()
     this.world.life.stats = { pedDead: 0, carDead: 0, carsCrushed: 0, swept: 0 }
@@ -1352,8 +1452,8 @@ export class Game {
     delete sim.timeline
     delete sim.lensCell
     delete sim.lensStats
-    // what the replay needs to draw the city at this moment: the water (cm per cell, and the sea) and each building's state
-    const vis = { b: this.world.buildingStates() }
+    // what the replay needs to draw the city at this moment: the water (cm per cell, and the sea), each building's state and the closed streets
+    const vis = { b: this.world.buildingStates(), roads: this.world.life.closureBits(), units: this.world.life.respondersFrame() }
     if (this.flood) {
       const h = this.flood.h
       const q = (vis.h = new Uint16Array(h.length))
@@ -1385,6 +1485,8 @@ export class Game {
         this.replay = null
         if (this.flood) w.updateWater(this.flood)
         w.showBuildingStates(null)
+        w.life.showClosures(null)
+        w.life.showResponders(null)
       }
       return
     }
@@ -1414,7 +1516,11 @@ export class Game {
       past.seaZ = lerp(A.vis.seaZ ?? this.flood.seaZ, B.vis?.seaZ ?? A.vis.seaZ ?? this.flood.seaZ, k)
       w.updateWater(past, true)
     }
-    if (first || !sameFrame) w.showBuildingStates(A.vis?.b)
+    if (first || !sameFrame) {
+      w.showBuildingStates(A.vis?.b)
+      w.life.showClosures(A.vis?.roads)
+      w.life.showResponders(A.vis?.units ?? new Float32Array(0))
+    }
   }
 
   setSpeed(i) {
@@ -1543,7 +1649,7 @@ export class Game {
   lifeContext() {
     const sim = this.flood || this.preview
     const city = this.city
-    const ctx = { quake: false, quakeT: 0, flood: false, warned: false, rain: 0 }
+    const ctx = { quake: false, quakeT: 0, flood: false, warned: false, rain: 0, pace: this.phase === 'sim' ? (SPEEDS[this.speedIdx].pace ?? 1) : 1 }
     if (sim && city) {
       ctx.depthAt = (k) => {
         const h = sim.h[k]
@@ -1838,11 +1944,11 @@ export class Game {
       if (!this.groundT || now - this.groundT > 500) {
         this.groundT = now
         w.updateGround(G)
-        // landslide debris cuts the roads it crosses
+        // the roads landslide debris cut (closed by the simulation) show as closed now that the slide is drawn
         for (const sl of G.slides) {
-          if (sl.blocked) continue
-          sl.blocked = true
-          for (const k of [...sl.cells, ...sl.dep.map((d) => d.k)]) if (w.life.road[k]) w.life.block(k)
+          if (sl.shown) continue
+          sl.shown = true
+          for (const k of [...sl.cells, ...sl.dep.map((d) => d.k)]) w.life.reveal(k)
         }
       }
     }
@@ -1950,7 +2056,7 @@ export class Game {
       const t = this.flood.time
       sh.report(t).then((S) => {
         if (this.shadows !== sh || this.phase !== 'results') return
-        this.results = { ...this.results, report: this.stormReport(S) }
+        this.results = { ...this.results, report: this.stormReport(S), response: this.responseResults(S) }
         this.stopShadows()
         this.emit()
       })
@@ -2056,10 +2162,10 @@ export class Game {
       if (softDown) lessons.push(`${softDown} building${softDown > 1 ? 's' : ''} with an open shopfront ground floor (a soft storey) collapsed. Bracing just that floor costs a fraction of a full retrofit.`)
       const outdoor = T.outdoorDead - (this.world.life.stats.bridgeDead || 0)
       if (outdoor >= 1 && city.buildings.some((b) => sheddingFacade(b) && !b.facadeAnchored))
-        lessons.push(`${Math.round(outdoor)} people outdoors were killed by falling debris. Anchoring masonry facades, parapets and glass on busy streets stops most of what falls (New Zealand ordered this after Christchurch 2011).`)
-      if (c.trapped >= 1) lessons.push(`${Math.round(c.trapped)} people died trapped under rubble. More fire & rescue stations shorten search-and-rescue times.`)
-      if (c.injuries >= 1) lessons.push(`${Math.round(c.injuries)} people died from injuries that weren't treated in time. Hospitals built to high seismic code stay open when they're needed most.`)
-      if (c.fire >= 1) lessons.push(`Fires killed ${Math.round(c.fire)} people.${this.upgrades.gasShutoff ? '' : ' Seismic gas shut-off valves prevent most post-quake ignitions.'}`)
+        lessons.push(`${fmtPeople(outdoor)} people outdoors were killed by falling debris. Anchoring masonry facades, parapets and glass on busy streets stops most of what falls (New Zealand ordered this after Christchurch 2011).`)
+      if (c.trapped >= 1) lessons.push(`${fmtPeople(c.trapped)} people died trapped under rubble. More fire & rescue stations shorten search-and-rescue times.`)
+      if (c.injuries >= 1) lessons.push(`${fmtPeople(c.injuries)} people died from injuries that weren't treated in time. Hospitals built to high seismic code stay open when they're needed most.`)
+      if (c.fire >= 1) lessons.push(`Fires killed ${fmtPeople(c.fire)} people.${this.upgrades.gasShutoff ? '' : ' Seismic gas shut-off valves prevent most post-quake ignitions.'}`)
       if (!this.upgrades.quakeWarning && dead > 0) lessons.push('An earthquake early-warning system gives people seconds to drop, cover and hold on — cutting deaths and critical injuries.')
       const hosp = city.buildings.filter((b) => b.type === 'hospital')
       const downH = hosp.filter((b) => q.facilityFactor(b) === 0).length
@@ -2098,9 +2204,9 @@ export class Game {
         const other = { high: 'low', low: 'high', rising: 'falling', falling: 'rising' }[this.level.coast.tidePhase]
         if (this.level.coast.tide >= 0.3) lessons.push(`Timing matters: the same storm at ${other} tide would have changed the sea level by up to ${(2 * this.level.coast.tide).toFixed(1)} m. Surge forecasts always add the tide.`)
       }
-      if (c.surge >= 1) lessons.push(`${Math.round(c.surge)} people were killed by the storm surge. Surge is the deadliest part of a typhoon (Haiyan, Nargis): the only safe place is out of its reach, so coastal evacuation has to be finished before the wind makes it impossible. Sea walls, mangrove belts and raised homes buy margin.`)
+      if (c.surge >= 1) lessons.push(`${fmtPeople(c.surge)} people were killed by the storm surge. Surge is the deadliest part of a typhoon (Haiyan, Nargis): the only safe place is out of its reach, so coastal evacuation has to be finished before the wind makes it impossible. Sea walls, mangrove belts and raised homes buy margin.`)
       if (c.drowning >= 1) lessons.push('Most drownings happened in low-rise homes in low-lying areas. Flood walls, elevating homes and earlier evacuation all reduce this.')
-      if (c.evacuation >= 1) lessons.push(`${Math.round(c.evacuation)} people died wading through floodwater. ${this.upgrades.floodWarning ? 'Shelters closer to people help.' : 'An early-warning system gets people out before the streets flood.'}`)
+      if (c.evacuation >= 1) lessons.push(`${fmtPeople(c.evacuation)} people died wading through floodwater. ${this.upgrades.floodWarning ? 'Shelters closer to people help.' : 'An early-warning system gets people out before the streets flood.'}`)
       if (this.flood.stageMax > 0) lessons.push(`The river rose ${this.flood.stageMax.toFixed(1)} m above its banks. Continuous flood walls along the river, dredging and upstream storage help — but walls can fail if overtopped.`)
       if (!city.buildings.some((b) => b.type === 'shelter')) lessons.push('There were no evacuation shelters — evacuees had to leave the area on their own, which is slower.')
       const failedP = this.flood.pumps.filter((p) => p.failed).length
@@ -2122,7 +2228,7 @@ export class Game {
           `${S.roof} buildings lost their roofs and ${S.collapsed} were flattened; ${Math.round((top[1] / (S.roof + S.collapsed)) * 100)}% of them ${CONSTRUCTION[top[0]].name.toLowerCase()}. Roof-to-wall straps, more nails per sheet and storm shutters are the cheapest fixes; for the weakest homes, getting the family out to a shelter at Signal No. 3 is what saves them.`,
         )
       }
-      if (c.wind + c.roof >= 1) lessons.push(`${Math.round(c.wind + c.roof)} people died in buildings that failed in the wind. Most were in light-material homes, as in Haiyan, where the wind and the surge both took the poorest-built homes first.`)
+      if (c.wind + c.roof >= 1) lessons.push(`${fmtPeople(c.wind + c.roof)} people died in buildings that failed in the wind. Most were in light-material homes, as in Haiyan, where the wind and the surge both took the poorest-built homes first.`)
       if (S.glass >= 5) lessons.push(`${S.glass} buildings had windows blown in, many by flying roof sheets from upwind. Once a window goes, the roof is pushed off from inside as well as pulled from outside.`)
       if (S.trees >= 5) lessons.push(`${S.trees} trees came down${S.roads ? `, blocking ${S.roads} road sections` : ''}. Pruning and choosing wind-firm species along main roads and power lines keeps routes open for rescue.`)
       if (!W.gridUp || W.poweredShare() < 1) lessons.push(`${W.gridUp ? `${Math.round((1 - W.poweredShare()) * 100)}% of the city lost power` : 'The whole city lost power'}${this.flood.pumps.some((p) => p.unpowered) ? ', and pump stations without backup generators stopped when they were needed most' : ''}.`)
@@ -2134,7 +2240,7 @@ export class Game {
       if (this.typhoon.flags.inEye) lessons.push('The eye passed over the city. The calm in the eye is the most dangerous moment to go outside: the back eyewall returns within the hour, from the opposite direction.')
       if (!this.upgrades.floodWarning && dead > 0) lessons.push('Pre-emptive evacuation tied to the PAGASA wind signals gets people out of low-lying and light-material homes before the water rises and the roofs go, rather than after.')
     }
-    if (this.relocated > 0) lessons.push(`${this.relocated.toLocaleString()} residents displaced by demolition were never rehoused.`)
+    if (this.relocated > 0) lessons.push(`${fmtPeople(this.relocated)} residents displaced by demolition were never rehoused.`)
     if (!lessons.length) lessons.push('Excellent preparation — the city came through without loss of life.')
     return {
       grade,
@@ -2157,7 +2263,26 @@ export class Game {
       lessons,
       prep: this.quake && this.shadow ? this.prepEffect(T, this.quake.deathsByCause) : null,
       report: this.run ? this.stormReport(this.shadows ? undefined : null) : null,
+      response: this.responseResults(this.shadows ? undefined : null),
     }
+  }
+
+  /**
+   * The response's part of the report (responseReport.js), next to the unprepared
+   * run: the quake's shadow, or the typhoon's `none` run (S, as for stormReport).
+   */
+  responseResults(S) {
+    const sim = this.run ?? this.quake
+    if (!sim?.ops) return null
+    const stations = this.city.buildings.filter((b) => b.type === 'fire' && !b.removed).length
+    if (this.quake) {
+      this.stepShadow(this.quake.time)
+      const of = (q) => ({ ops: q.ops.summary(), rescued: q.crewRescued, carried: q.carried, avoidable: q.deathsByCause.trapped + q.deathsByCause.injuries + q.deathsByCause.fire })
+      return responseReport({ disaster: 'quake', real: of(this.quake), without: this.shadow?.ops ? of(this.shadow) : null, stations })
+    }
+    this.realSummary ??= this.run.summary()
+    const of = (X) => (X?.response ? { ops: X.response, rescued: X.rescued } : null)
+    return responseReport({ disaster: 'typhoon', real: of(this.realSummary), without: S === undefined ? undefined : of(S?.none), stations })
   }
 
   /**
@@ -2233,6 +2358,14 @@ export class Game {
       const r = row('gas', 'Gas shut-off valves')
       r.count = 1
       r.lives = c.fire * (1 / 0.4 - 1)
+    }
+    if (['extraEngines', 'usarTeam', 'waterTanks', 'extraCrews'].some((k) => this.upgrades[k]) || this.city.staging) {
+      // what the response did better than the shadow's: fewer died trapped, of untreated injuries or in fires
+      // (fewer collapses and fires also lower these; the split below shares the difference out)
+      const Sc = this.shadow.deathsByCause
+      const r = row('response', 'Response units & staging')
+      r.count = 1
+      r.lives = Math.max(0, Sc.trapped - c.trapped + (Sc.injuries - c.injuries) + (Sc.fire - c.fire) - (rows.gas?.lives ?? 0))
     }
     for (const [k, v] of Object.entries(this.prepSnapshot.spentBy || {})) if (rows[SPEND_GROUP[k]]) rows[SPEND_GROUP[k]].spent += v
     const list = Object.values(rows).filter((r) => r.count > 0)
@@ -2434,6 +2567,7 @@ export class Game {
         log: this.log.slice(),
         logSeq: this.logSeq,
         timeline: this.timeline,
+        ops: this.opsView(),
       }
       if (this.flood) {
         const f = this.flood
