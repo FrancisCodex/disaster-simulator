@@ -43,7 +43,7 @@ export class FloodImpact {
     // the plan's evacuation orders by zone: { since (s), forced }
     this.orders = {}
     this.forced = false
-    this.boatsSafe = false
+    this.risky = [] // buildings with people in danger: { b, s, danger }, most endangered first
     this.crowdHours = 0 // person-hours in shelters beyond their Sphere capacity
     this.events = []
     this.leftArea = 0
@@ -204,13 +204,6 @@ export class FloodImpact {
       if (s) this.crowdHours += Math.max(0, s.present - b.capacity) * dtH
     }
 
-    // ---------------- rescue capacity (boats from fire stations; staged at the shelters, a flooded station doesn't trap them)
-    let rescueCap = 0
-    for (const b of city.buildings) {
-      if (b.type !== 'fire' || b.removed) continue
-      const s = this.st.get(b.id)
-      if (s && (this.boatsSafe || s.dIn < 1)) rescueCap += 25 * dtH
-    }
     const rate = this.evacRate()
 
     const risky = []
@@ -326,19 +319,37 @@ export class FloodImpact {
       }
     }
 
-    // ---------------- boat rescue: most endangered first
-    if (rescueCap > 0 && risky.length) {
-      risky.sort((a, b) => b.danger - a.danger)
-      for (const r of risky) {
-        if (rescueCap <= 0) break
-        const n = Math.min(r.s.present, rescueCap)
-        r.s.present -= n
-        r.s.evacuated += n
-        this.rescued += n
-        rescueCap -= n
-        this.placeEvacuees(n, openShelters)
-      }
+    // people in danger, most endangered first: the rescue boats' jobs (StormRun.stepOps)
+    risky.sort((a, b) => b.danger - a.danger)
+    this.risky = risky
+  }
+
+  /** A rescue boat takes up to `max` people out of building b; returns how many. */
+  boardBoat(b, max) {
+    const s = this.st.get(b.id)
+    const n = Math.min(max, s?.present ?? 0)
+    if (n <= 0) return 0
+    s.present -= n
+    s.evacuated += n
+    this.rescued += n
+    return n
+  }
+
+  /**
+   * A boat lands n people from building `from` at `dest`: a shelter (the
+   * overflow goes on to the other shelters), or dry ground, from where they
+   * leave the flooded area; or brings them back (dest null).
+   */
+  landBoat(n, dest, from) {
+    if (dest) {
+      const open = this.openShelters()
+      this.placeEvacuees(n, open.includes(dest) ? [dest, ...open.filter((b) => b !== dest)] : [])
+      return
     }
+    const s = this.st.get(from.id)
+    s.present += n
+    s.evacuated -= n
+    this.rescued -= n
   }
 
   /** Levees fail when water reaches their crest (overtopping erodes the back slope). */

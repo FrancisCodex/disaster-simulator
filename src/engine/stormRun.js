@@ -28,6 +28,7 @@ import { WindDamage } from './windDamage.js'
 import { StormHazards, STRIKE_R } from './stormHazards.js'
 import { FireSim } from './fireSim.js'
 import { RoadState } from './roadState.js'
+import { Operations, priority } from './operations.js'
 
 const HALF = (GRID * CELL) / 2
 
@@ -68,6 +69,18 @@ const ZONE_HIT = {
 const ROOF_DEBRIS = 0.012
 const WRECK_DEBRIS = { wood_old: 0.15, wood_mod: 0.2, urm: 0.9, rc_low: 1, rc_mod: 1, rc_high: 1, isolated: 1, steel: 0.5 }
 
+// ---- the response (see operations.js); first estimates, tuned in docs/operations-update-plan.md §3.5
+/** Units per fire station in a typhoon. */
+const STATION_UNITS = { engine: 2, boat: 2 }
+/** Crews don't go out while the 10-minute wind over the city is above this (km/h) (verify). */
+const STAND_DOWN_KMH = 80
+/** Chance an hour that one engine crew puts out the fire it is fighting (heavy rain helps on its own). */
+const ENGINE_EXT = 0.5
+/** Water inside a station (m) that swamps the boats on their trailers, and the engines. */
+const SWAMP = { boat: 1, engine: 0.6 }
+/** Buildings a boat can land people at when there are no shelters: solid public buildings on dry ground. */
+const DRY_LANDING = new Set(['school', 'civic', 'hospital', 'fire', 'worship', 'stadium', 'library', 'museum', 'office'])
+
 export class StormRun {
   /**
    * city: the city (changed by the storm); level: the typhoon scenario.
@@ -92,6 +105,7 @@ export class StormRun {
     this.hazards = new StormHazards(this.typhoon, { rng: new Rng((seed ^ 0x3c6ef372) >>> 0), mode: level.tornado ?? 'natural', centre: { x: cellToWorld(city.center.i), z: cellToWorld(city.center.j) } })
     this.tyFire = new FireSim(city, new Rng((seed ^ 0x1b873593) >>> 0))
     this.storms = { strikes: 0, fires: 0, logged: 0 }
+    this.setupOps()
     this.windAcc = 0
     this.acc = 0
     this.alarm = 0
@@ -141,6 +155,7 @@ export class StormRun {
         this.windDmg.update(tm, 1 / 60, { cumRain: f.cumRain })
         this.stepHazards(tm)
         this.powerPumps()
+        this.stepOps(tm)
       }
     }
     this.acc += done
@@ -246,10 +261,19 @@ export class StormRun {
         im.force()
         this.log(t, `${when}${ago}: forced evacuation. Police and barangay officials are moving everyone still in the danger zones.`, 'warn')
         break
-      case 'boats':
-        im.boatsSafe = true
+      case 'boats': {
+        // each boat to the nearest shelter, where the flood won't trap it
+        const shelters = im.shelters.filter((b) => !b.removed)
+        if (shelters.length)
+          for (const u of this.ops.units) {
+            if (u.type !== 'boat' || u.lost) continue
+            const h = u.home
+            const near = shelters.reduce((a, b) => (Math.hypot(b.x - h.x, b.y - h.y) < Math.hypot(a.x - h.x, a.y - h.y) ? b : a))
+            this.ops.rehome(u, near)
+          }
         this.log(t, `${when}${ago}: rescue boats moved from the fire stations to the shelters.`, 'info')
         break
+      }
     }
   }
 
@@ -388,7 +412,8 @@ export class StormRun {
     let any = false
     for (const s of st.values()) if (s.burning) any = true
     if (!any && !F.trees.some((t) => t.fire)) return
-    const ext = () => 0.4 + rain / 5
+    // heavy rain helps; engine crews at the fire put it out
+    const ext = (b) => rain / 5 + ENGINE_EXT * Math.min(3, this.ops.crews(`fire:${b.id}`).engine ?? 0)
     const was = new Set()
     for (const [id, s] of st) if (s.burning) was.add(id)
     F.step(dtH, st, ext, (o, os, how) => this.tyIgnite(o, os, how))
@@ -400,6 +425,87 @@ export class StormRun {
       this.log(this.time, `A ${BUILDING_TYPES[b.type].name.toLowerCase()} has burnt out.`, 'bad')
     }
     this.fireDirty = true
+  }
+
+  // -------------------------------------------------------------- the response
+  /**
+   * Engines and rescue boats at each fire station. Boats are towed by road
+   * and launched where the water is deep enough; they take people out of
+   * flooded buildings, most endangered first, to the nearest open shelter.
+   */
+  setupOps() {
+    const im = this.impact
+    const ops = (this.ops = new Operations(this.city, this.roads, {
+      depth: this.flood.h,
+      hooks: {
+        board: (kind, b, max) => im.boardBoat(b, max),
+        land: (kind, n, dest, from) => im.landBoat(n, dest, from),
+        destinations: (kind, u) => this.boatLanding(u),
+        canOperate: () => (this.typhoon.now?.kmh10 ?? 0) <= STAND_DOWN_KMH,
+      },
+    }))
+    for (const b of this.city.buildings) {
+      if (b.type !== 'fire' || b.removed) continue
+      for (const [type, n] of Object.entries(STATION_UNITS)) for (let q = 0; q < n; q++) ops.addUnit(type, b)
+    }
+    this.standDown = false
+  }
+
+  /**
+   * Where boat u takes the people it has picked up: the open shelters, or
+   * where there are none, dry ground at the nearest few solid public
+   * buildings standing out of the water (from there people make their own
+   * way out of the flooded area).
+   */
+  boatLanding(u) {
+    const im = this.impact
+    const open = im.openShelters()
+    if (open.length) return open
+    const dry = this.city.buildings.filter((b) => {
+      if (b.removed || !DRY_LANDING.has(b.type)) return false
+      const s = im.st.get(b.id)
+      return s && !s.collapsed && s.dIn < 0.05
+    })
+    if (!u || u.cell < 0) return dry.slice(0, 4)
+    const ui = u.cell % GRID
+    const uj = (u.cell - ui) / GRID
+    const d = (b) => Math.hypot(b.x + b.w / 2 - ui, b.y + b.d / 2 - uj)
+    return dry.sort((a, b) => d(a) - d(b)).slice(0, 4)
+  }
+
+  /** Every simulated minute: stations swamped or wrecked, then the incidents to the dispatcher. */
+  stepOps(t) {
+    const ops = this.ops
+    const im = this.impact
+    for (const b of this.city.buildings) {
+      if (b.type !== 'fire') continue
+      const s = im.st.get(b.id)
+      if (!s) continue
+      const wrecked = b.removed || s.collapsed
+      const types = wrecked ? null : Object.keys(SWAMP).filter((k) => s.dIn >= SWAMP[k])
+      if (!types || types.length) {
+        const n = ops.baseLost(b, types)
+        if (n) this.log(t, `${n} ${n > 1 ? 'units' : 'unit'} lost at a ${wrecked ? 'wrecked' : 'flooded'} fire station${!wrecked && types.includes('boat') ? ': the boats were still on their trailers' : ''}.`, 'bad')
+      }
+    }
+    const down = !(ops.hooks.canOperate(t))
+    if (down !== this.standDown) {
+      this.standDown = down
+      this.log(t, down ? 'The wind is too strong for crews and boats to go out: rescues and firefighting stop until it eases.' : 'The wind has eased: crews and boats are going out again.', down ? 'warn' : 'info')
+    }
+    const out = []
+    for (const r of im.risky) {
+      const n = r.s.present
+      if (n < 0.5) continue
+      // the most endangered first, then the most people
+      out.push({ key: `flood:${r.b.id}`, kind: 'flood', b: r.b, need: { boat: Math.min(3, Math.ceil(n / 4)) }, priority: priority({ lives: clamp(5 + 10 * r.danger, 1, 50) }) + Math.min(n, 99) })
+    }
+    for (const b of this.city.buildings) {
+      const s = im.st.get(b.id)
+      if (!s?.burning || b.removed) continue
+      out.push({ key: `fire:${b.id}`, kind: 'fire', b, need: { engine: b.floors >= 6 || s.fireI > 0.6 ? 2 : 1 }, priority: priority({ lives: s.present, spread: s.fireI, value: b.value }) })
+    }
+    ops.update(t, out)
   }
 
   // ----------------------------------------------------------------- the record

@@ -58,7 +58,8 @@ export class Operations {
    *   board(kind, b, max) → n   people taken on at building b (ambulance, boat)
    *   land(kind, n, dest, from) n people from building `from` delivered to dest (a hospital,
    *                             a shelter), or left at `from` (dest null) when there is nowhere to go
-   *   destinations(kind) → [b]  where an ambulance or boat takes its people
+   *   destinations(kind, u) → [b] where an ambulance or boat takes its people (u: the unit, or
+   *                             none when the dispatcher only asks whether there is anywhere)
    *   canOperate(t) → bool      whether crews go out at all (not in a typhoon's worst winds)
    *   canOperate(t) → bool      whether crews can drive at all (not in a typhoon's worst winds)
    */
@@ -94,11 +95,14 @@ export class Operations {
     this.stats.lost++
   }
 
-  /** Station or hospital b is wrecked: the units waiting in it are lost (those out on a job carry on). Returns how many. */
-  baseLost(b) {
+  /**
+   * Station or hospital b is wrecked or flooded: the units waiting in it (of
+   * the given types, or all) are lost; those out on a job carry on. Returns how many.
+   */
+  baseLost(b, types = null) {
     let n = 0
     for (const u of this.units)
-      if (u.home === b && !u.lost && u.state === 'idle') {
+      if (u.home === b && !u.lost && u.state === 'idle' && (!types || types.includes(u.type))) {
         this.loseUnit(u)
         n++
       }
@@ -111,6 +115,13 @@ export class Operations {
     const inc = this.incidents.get(key)
     if (inc) for (const u of inc.units) if (u.state === 'onscene') out[u.type] = (out[u.type] ?? 0) + u.rate
     return out
+  }
+
+  /** Unit u has a new base (boats moved to a shelter before the flood): it goes there when it has nothing else to do. */
+  rehome(u, b) {
+    u.home = b
+    u.homeCell = this.router.doorCells(MODE[u.type], b)[0] ?? this.router.doorCells('road', b)[0] ?? u.cell
+    if (u.state === 'idle' && !this.go(u, b, this.time, 'return')) u.cell = u.homeCell
   }
 
   /** Send unit u to incident inc now; false if it can't get there. */
@@ -358,7 +369,7 @@ export class Operations {
 
   /** The closest place unit u can take its people: { b, field } or null. */
   nearestDestination(u) {
-    const list = this.hooks.destinations ? this.hooks.destinations(u.type) : []
+    const list = this.hooks.destinations ? this.hooks.destinations(u.type, u) : []
     let best = null
     let bt = Infinity
     for (const b of list) {
