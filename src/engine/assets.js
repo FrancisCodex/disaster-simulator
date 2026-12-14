@@ -97,6 +97,69 @@ export function vehicleGeometry(type) {
 
 export const VEHICLE_LENGTH = { sedan: 4.6, hatch: 3.9, suv: 4.7, van: 5.0, bus: 11.5, truck: 7.0 }
 
+// ------------------------------------------------------------ response units
+const RED = [0.78, 0.08, 0.06]
+const WHITE = [0.94, 0.94, 0.92]
+const STEEL = [0.62, 0.64, 0.66]
+const BAR = [0.85, 0.85, 0.9] // the light bar's lenses (the beacons glow over it)
+const ORANGE = [0.95, 0.42, 0.08]
+const HULL = [0.28, 0.3, 0.33]
+
+/**
+ * Emergency vehicles, x forward like the cars: 'engine' (a red fire engine
+ * with a ladder on the roof), 'squad' (a heavy rescue truck), 'ambulance' (a
+ * box ambulance, for when the detailed models aren't loaded) and 'boat' (an
+ * inflatable rescue boat with an outboard). Colours are baked in.
+ */
+export function responderGeometry(type) {
+  const parts = []
+  if (type === 'engine') {
+    parts.push(paint(profile([[2.4, 0.55], [4.1, 0.55], [4.12, 1.5], [3.95, 2.75], [2.4, 2.85]], 2.4), RED)) // cab
+    parts.push(paint(profile([[3.97, 1.75], [3.84, 2.6], [3.1, 2.65], [3.1, 1.75]], 2.44, 0.02), GLASS))
+    parts.push(paint(new THREE.BoxGeometry(6.4, 2.3, 2.44).translate(-0.85, 1.75, 0), RED)) // equipment body
+    parts.push(paint(new THREE.BoxGeometry(6.4, 0.18, 2.48).translate(-0.85, 1.25, 0), WHITE)) // stripe
+    for (const x of [-3, -1.6, -0.2]) parts.push(paint(new THREE.BoxGeometry(1.2, 1.3, 0.04).translate(x, 1.95, 1.23), STEEL), paint(new THREE.BoxGeometry(1.2, 1.3, 0.04).translate(x, 1.95, -1.23), STEEL)) // lockers
+    // the ladder along the roof
+    for (const z of [-0.45, 0.45]) parts.push(paint(new THREE.BoxGeometry(7.2, 0.1, 0.08).translate(-0.6, 3.05, z), STEEL))
+    for (let x = -4; x <= 2.8; x += 0.55) parts.push(paint(new THREE.BoxGeometry(0.05, 0.08, 0.9).translate(x, 3.05, 0), STEEL))
+    parts.push(paint(new THREE.BoxGeometry(0.3, 0.12, 1.5).translate(3.2, 2.92, 0), BAR))
+    parts.push(paint(new THREE.BoxGeometry(8.2, 0.25, 1.1).translate(0, 0.6, 0), TRIM))
+    parts.push(...wheels([3.1, -2.3, -3.4], 0.52, 0.34, 2.05), ...lights(4.12, -4.06, 1.0, 1.2))
+  } else if (type === 'squad') {
+    parts.push(paint(profile([[1.9, 0.5], [3.6, 0.5], [3.62, 1.45], [3.45, 2.65], [1.9, 2.75]], 2.35), RED))
+    parts.push(paint(profile([[3.47, 1.7], [3.33, 2.5], [2.6, 2.55], [2.6, 1.7]], 2.39, 0.02), GLASS))
+    parts.push(paint(new THREE.BoxGeometry(5.4, 2.6, 2.4).translate(-0.8, 1.85, 0), WHITE)) // rescue body
+    parts.push(paint(new THREE.BoxGeometry(5.44, 0.35, 2.44).translate(-0.8, 1.35, 0), RED)) // band
+    for (const x of [-2.6, -0.8, 1.0]) parts.push(paint(new THREE.BoxGeometry(1.5, 1.2, 0.04).translate(x, 2.25, 1.21), STEEL), paint(new THREE.BoxGeometry(1.5, 1.2, 0.04).translate(x, 2.25, -1.21), STEEL))
+    parts.push(paint(new THREE.BoxGeometry(0.3, 0.12, 1.5).translate(2.7, 2.81, 0), BAR))
+    parts.push(paint(new THREE.BoxGeometry(7.0, 0.25, 1.0).translate(0, 0.55, 0), TRIM))
+    parts.push(...wheels([2.7, -2.1, -3.1], 0.5, 0.34, 2.0), ...lights(3.62, -3.52, 0.95, 1.18))
+  } else if (type === 'ambulance') {
+    parts.push(paint(profile([[1.4, 0.4], [2.75, 0.4], [2.77, 1.1], [2.5, 1.35], [2.05, 2.1], [1.4, 2.15]], 2.0), WHITE))
+    parts.push(paint(profile([[2.45, 1.37], [2.05, 2.02], [1.6, 2.02], [1.6, 1.37]], 2.04, 0.02), GLASS))
+    parts.push(paint(new THREE.BoxGeometry(4.0, 2.3, 2.1).translate(-0.6, 1.55, 0), WHITE))
+    parts.push(paint(new THREE.BoxGeometry(5.4, 0.22, 2.14).translate(0.1, 1.2, 0), RED))
+    parts.push(paint(new THREE.BoxGeometry(0.3, 0.12, 1.4).translate(1.6, 2.74, 0), BAR))
+    parts.push(...wheels([1.85, -1.75], 0.4, 0.28, 1.78), ...lights(2.77, -2.62, 1.0, 1.0))
+  } else {
+    // inflatable rescue boat: two tubes, a hard hull, a console and an outboard
+    for (const z of [-0.75, 0.75]) {
+      parts.push(paint(new THREE.CylinderGeometry(0.28, 0.28, 3.6, 10).rotateZ(Math.PI / 2).translate(-0.2, 0.42, z), ORANGE))
+      parts.push(paint(new THREE.SphereGeometry(0.28, 10, 6).translate(1.6, 0.42, z * 0.85), ORANGE))
+    }
+    parts.push(paint(new THREE.BoxGeometry(3.6, 0.3, 1.3).translate(-0.1, 0.25, 0), HULL))
+    parts.push(paint(new THREE.BoxGeometry(0.5, 0.6, 0.5).translate(0.2, 0.75, 0), WHITE))
+    parts.push(paint(new THREE.BoxGeometry(0.35, 0.8, 0.3).translate(-2.15, 0.6, 0), TRIM))
+  }
+  const g = mergeGeometries(parts)
+  g.computeVertexNormals()
+  return g
+}
+
+export const RESPONDER_LENGTH = { engine: 8.3, squad: 7.2, ambulance: 5.5, boat: 4.2 }
+/** Where the beacons sit on each responder (height, how far forward). */
+export const BEACON = { engine: [3.05, 3.2], squad: [2.95, 2.7], ambulance: [2.85, 1.6], boat: [1.3, 0.2] }
+
 /** Per-instance opacity (attribute aFade, 0..1) so cars can fade in and out instead of shrinking. */
 export function addInstanceFade(m, sh) {
   m.transparent = true
