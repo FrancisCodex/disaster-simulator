@@ -1,5 +1,7 @@
 # Operations update: plan
 
+✅ **Done.** All six phases are built; what changed from the plan is under each phase, and the benchmarks used are in §6.
+
 The response to a disaster becomes something you can see and steer: fire engines, rescue squads, ambulances and boats leave their stations, drive the real streets, get held up by rubble and floodwater, and work at a specific fire or collapse. This covers the earthquake and the typhoon.
 
 Branch: `feat/operations-update`, cut from `feat/ui-rework` (the HUD and replay rework this update builds on). One commit per step below, so each change can be reviewed on its own.
@@ -193,6 +195,26 @@ Each numbered item is one commit.
 
 6.3 **Research note.** Benchmarks used and their sources, in the style of `typhoon-prep-research.md` §5, and this doc marked done.
 
+✅ **Built (phase 6).** What was built, and what changed from the plan above:
+
+- **Response upgrades** (`UPGRADES` in `config.js`, under a 🚒 Response units heading; priced per fire station, so a bigger city pays more):
+  - *More fire engines* (both disasters, 2 levels): one more engine at every station per level, above the city's own limit. $1M a station per level: the truck (the Bureau of Fire Protection pays about ₱15M, ~$0.27M) plus crews to run it around the clock.
+  - *Collapse rescue (USAR) team* (quake): squads dig people out twice as fast (`USAR_RATE`); a town without a squad gets one at its main station. $1.5M rural, $4M otherwise.
+  - *Emergency water for firefighting* (quake): fire cisterns and portable hose make up 70% of the water lost when the mains break.
+  - *More rescue boats* (typhoon, 2 levels): 2 more boats a station per level.
+  - *More road-clearing crews* (both): a second crew at every station.
+  - *Staging point* (quake, a tool placed on a street; $0.3M, moved for free): crews from neighbouring towns report there, 30 minutes sooner (`STAGING_SAVES`), and set out from it instead of the district's edge. Shown as an orange pad with a flag. The typhoon has no help from outside yet, so it has no staging point.
+  - The unprepared comparison runs leave all of these out, so they count as preparations: a "Response units & staging" row in the quake's "What your preparations did", and a "Response units" pillar in the typhoon's.
+- **Broken water mains, graded.** Water was cut by half only above 0.4 g, and no preset quake gets there (the Severe and Great quakes shake the city at ~0.26 g), so the tanks would have done nothing. The water now falls off from 0.2 g to half at 0.4 g. This changes one reference result: Severe metropolis, 203 → 211 deaths (fire deaths 8 → 20). Everything else in ops-check is unchanged.
+- **Facilities cut off** (`Operations.watchAccess`): a station, hospital or shelter is cut off while no open street reaches its doors, or while it sits in a pocket of open streets the roads into the district can't reach. Worked out again when the streets change or the flood moves on.
+- **The response in the report** (`responseReport.js`, a "The response" section in the results): first unit on scene (median and longest wait), calls no unit reached, people dug out by crews and patients taken to hospital (quake) or taken out by boat (typhoon), deaths the response can change (trapped, untreated, fire), vehicles lost, road cells reopened, and hours facilities were cut off. Each is shown next to the unprepared city: the quake's shadow run, or the typhoon's `none` run once it arrives. Lessons follow, such as "A hospital was cut off by rubble from the rest of the district for 8.2 h".
+- *Checks* (`scripts/prep-check.mjs`; Severe quake, 24 h, deaths):
+  - Metropolis: none 203; engines ×2 200 (died trapped 50 → 43); USAR 202; more crews 203, but 12 cells reopened instead of 6 and the hospital cut off for 8.2 h instead of 24; staging point 202; all together 198.
+  - Rural town: none 41; engines ×2 40; USAR 40; all together 39.
+  - Water tanks: Severe metropolis 211 → 205 (fire deaths 20 → 8) once the mains were graded.
+  - Ketsana, metropolis, 36 h: boats ×2 (6 → 18 boats) cut the longest wait for a boat from 30 to 8 minutes, deaths 28 → 27. The same 232 people are taken out either way: there were enough boats to reach everyone eventually.
+  - Why so little: most quake deaths happen in the collapse itself, before any unit can arrive. The response saves people at the margin, and how the player directs it matters as much as its size.
+
 ## 4. Benchmarks to check before phase 3
 
 * Fire engine turnout and travel time targets (e.g. NFPA 1710: ~1 min turnout, ~4 min travel for the first engine) **(verify)**.
@@ -212,3 +234,31 @@ Checked at the start of phase 3:
 ## 5. Not in this update
 
 The longer recovery, from §4.3 of `typhoon-prep-research.md`: power restoration crews, shelter supplies, disease treatment, debris clearing over days, and Build Back Better rebuilding. These need a days-long clock after the event and are the next update. Road clearing in 5.3 covers only the first hours, to get crews through.
+
+## 6. Benchmarks and sources
+
+What the response uses, and how sure it is. **(verify)** marks estimates with no source found.
+
+| What | Value | Source |
+|---|---|---|
+| Turnout | 80 s fire, 60 s medical; 5 min for boats and road crews | NFPA 1710 (IAFF summary); boats and crews: estimate **(verify)** |
+| Travel speed | by street type; narrowed street 40%; climbing rubble on foot | estimates **(verify)** |
+| Water too deep to drive | 0.5 m | no single figure: each vehicle's wading depth **(verify)** |
+| Engines per station, ambulances per hospital | 1–3 a station by size; 1 per 25 beds; city EMS at the city hall | rough figures for Philippine cities **(verify)** |
+| Squad rescue rate | 2.5 people/h from a collapse, 5 from a damaged building; engines help at a lower rate | estimate, tuned in 3.5; INSARAG guidance is the place to look **(verify)** |
+| Survival under rubble | most survivors out within 24 h | Irpinia 1980 (93% of survivors in the first 24 h) |
+| USAR team | 2× a squad's rate | estimate **(verify)** |
+| Mutual aid | 1–3 h for neighbours, 8–12 h for a USAR team | FEMA task forces mobilise within 6 h, then travel; rest estimate **(verify)** |
+| Staging point | 30 min sooner | estimate **(verify)** |
+| Ambulance | 2 patients, 5 min to load, 10 min handover | estimate **(verify)** |
+| Rescue boat | 4 people a trip, 4 min to load | capacity varies by boat placard; estimate **(verify)** |
+| Road clearing | tree or pole 4 h a cell, rubble 8 h, landslide 12 h | ~6 tree sections a crew a day (phase 5b); Japan opened one lane on its coastal routes from the day after 2011 **(verify)** |
+| Water mains | from 0.2 g, half the water at 0.4 g | Kobe, Northridge and Loma Prieta all lost fire-fighting water (Kobe's reservoirs emptied within a day). Pipe damage follows ground velocity, not acceleration, so the mapping to g is an estimate **(verify)** |
+| Emergency tanks | make up 70% of what is lost | Tokyo keeps underground fire cisterns (40–100 m³, reportedly 10,000+); share an estimate **(verify)** |
+| Fire engine cost | $1M a station per level | ~₱15M (~$0.27M) per truck in BFP procurement, 2022–23; the rest is crews **(verify)** |
+
+Sources:
+- IAFF, *NFPA 1710 summary*; DC Fire & EMS response standards.
+- Tokyo Fire Department, earthquake countermeasures: earthquake-resistant fire cisterns and underground tanks (tfd.metro.tokyo.lg.jp/ts/sa/earthquake.html).
+- GEER, *Kobe 1995, 6.3 Water supply* (geerassociation.org); C. Scawthorn, PEER 2011, on post-earthquake fire and water supply; LAFD, *Northridge 1994, other lifelines*.
+- Philippine Star and ABS-CBN on BFP fire truck procurement (2022–23).
