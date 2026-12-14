@@ -14,13 +14,13 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { GRID, CELL, CELL_RIVER, CELL_POND, CELL_PARK } from './config.js'
 import { idx, cellToWorld } from './cityGen.js'
-import { clamp } from './math.js'
+import { clamp, Rng } from './math.js'
 import { fadeDepthMaterial, vehicleGeometry, vehicleMaterial, VEHICLE_TYPES, VEHICLE_LENGTH, personGeometry, personMaterial } from './assets.js'
 import { KERB } from './roads.js'
 import { analyzeRoads, AVENUE, JUNCTION, STREET, END, BEND } from './roadNet.js'
 import { vehicleModelMaterial } from './quaternius.js'
 import { mmiFromPga } from './quakePhysics.js'
-import { TREE, POLE, CARRIAGEWAY, bitAt } from './roadState.js'
+import { TREE, POLE, RUBBLE, CARRIAGEWAY, bitAt } from './roadState.js'
 
 /** Fear (0..1) from felt shaking (surface PGA in g): none at intensity IV (felt outdoors by few), ¼ at V, ½ at VI, ¾ at VII, full at VIII. */
 const PANIC = 0.88 // fear above which people run blindly
@@ -62,6 +62,11 @@ function lightsMaterial() {
 }
 
 const pick = (arr, r) => arr[Math.floor(r() * arr.length)]
+
+/** A chunk of broken concrete: a unit block sitting on the ground, its corners knocked off. */
+function spillGeometry() {
+  return new THREE.DodecahedronGeometry(0.62, 0).scale(1, 0.8, 1).translate(0, 0.35, 0)
+}
 
 /** A road-closed sawhorse, 2.4 m wide, its long axis along x: red and white bars on grey legs. */
 function barrierGeometry() {
@@ -119,6 +124,7 @@ export class CityLife {
     this.closureView = null // a replay frame's closures (bits), or null for the live ones
     this.barriers = null
     this.barrierKey = ''
+    this.spill = null
     this.seen = new Uint8Array(N * N) // cells whose closure the picture has caught up with
     this.local = new Uint8Array(N * N) // closed by the picture alone: big debris pieces at rest on the road
     this.heat = new Uint8Array(N * N) // too hot to pass beside a fire
@@ -671,7 +677,7 @@ export class CityLife {
     this.seen.fill(0)
     this.revealN++
     this.refreshBlocked()
-    this.drawBarriers()
+    this.drawObstructions()
   }
 
   /** Is road cell k closed to traffic by the simulation, as far as the picture shows? */
@@ -679,6 +685,23 @@ export class CityLife {
     const c = this.roads?.closed[k]
     // fallen trees and poles show as soon as they fall; the rest once revealed
     return !!c && (this.seen[k] || c & (TREE | POLE))
+  }
+
+  /** Is road cell k narrowed to one lane by the simulation (and not closed), as far as the picture shows? */
+  simNarrow(k) {
+    const r = this.roads
+    if (!r || r.closed[k] || !r.narrow[k]) return false
+    return !!(this.seen[k] || r.narrow[k] & (TREE | POLE))
+  }
+
+  /** Closed, as drawn: from the replay frame being shown, or live. */
+  viewShut(k) {
+    return this.closureView ? !!bitAt(this.closureView, k) : this.simClosed(k)
+  }
+
+  /** Narrowed, as drawn: from the replay frame being shown, or live. */
+  viewNarrow(k) {
+    return this.closureView ? !!bitAt(this.closureView, GRID * GRID + k) : this.simNarrow(k)
   }
 
   refreshBlocked() {
@@ -690,6 +713,7 @@ export class CityLife {
   reveal(k) {
     if (this.seen[k]) return
     this.seen[k] = 1
+    if (this.simNarrow(k)) this.revealN++
     if (this.simClosed(k)) {
       this.revealN++
       this.blocked[k] = 1
@@ -702,17 +726,98 @@ export class CityLife {
     for (const k of this.roads?.cause.get(b.id) ?? []) this.reveal(k)
   }
 
-  /** The closed road cells the picture shows now, as a bitset (RoadState.bits format), for the replay. */
+  /** The road cells the picture shows closed (bits 0..N-1) and narrowed (bits N..2N-1) now, for the replay. */
   closureBits() {
-    const out = new Uint8Array(Math.ceil(this.blocked.length / 8))
-    if (this.roads) for (let k = 0; k < this.blocked.length; k++) if (this.simClosed(k)) out[k >> 3] |= 1 << (k & 7)
+    const N = this.blocked.length
+    const out = new Uint8Array(Math.ceil((2 * N) / 8))
+    if (!this.roads) return out
+    for (let k = 0; k < N; k++) {
+      if (this.simClosed(k)) out[k >> 3] |= 1 << (k & 7)
+      else if (this.simNarrow(k)) out[(N + k) >> 3] |= 1 << ((N + k) & 7)
+    }
     return out
   }
 
   /** Show a replay frame's closures (bits from closureBits), or the live ones (null). */
   showClosures(bits) {
     this.closureView = bits ?? null
+    this.drawObstructions()
+  }
+
+  /** Redraw everything that marks the obstructed streets. */
+  drawObstructions() {
     this.drawBarriers()
+    this.drawSpill()
+  }
+
+  /**
+   * Fill the instanced mesh this[name] (made by make() the first time, remade
+   * larger when it runs out of room) with one instance per spot:
+   * { x, y, z, yaw, tilt?, sx?, sy?, sz?, color? }.
+   */
+  placeInstances(name, make, spots) {
+    let mesh = this[name]
+    if (!mesh || mesh.instanceMatrix.count < spots.length) {
+      if (mesh) {
+        this.group.remove(mesh)
+        mesh.dispose()
+      }
+      const cap = Math.max(64, 2 ** Math.ceil(Math.log2(spots.length + 1)))
+      mesh = this[name] = make(cap)
+      mesh.castShadow = true
+      mesh.receiveShadow = true
+      mesh.frustumCulled = false
+      this.group.add(mesh)
+    }
+    spots.forEach((p, q) => {
+      _q.setFromEuler(_e.set(p.tilt ?? 0, p.yaw, (p.tilt ?? 0) * 0.6))
+      _s.set(p.sx ?? 1, p.sy ?? 1, p.sz ?? 1)
+      mesh.setMatrixAt(q, _m.compose(_p.set(p.x, p.y, p.z), _q, _s))
+      if (p.color != null) mesh.setColorAt(q, _c.set(p.color))
+    })
+    mesh.count = spots.length
+    mesh.instanceMatrix.needsUpdate = true
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+  }
+
+  /**
+   * Broken concrete where a collapse's rubble lies in the street: across the
+   * share of the carriageway the simulation says it covers, from the side the
+   * building stood on, with the sidewalk on that side buried too.
+   */
+  drawSpill() {
+    if (!this.road) return
+    const R = this.roads
+    const spots = []
+    const SHADES = ['#6f685e', '#7d766b', '#5e574e', '#8a8378', '#9a9387', '#625a50']
+    if (R)
+      for (let k = 0; k < this.road.length; k++) {
+        if (!((R.closed[k] | R.narrow[k]) & RUBBLE) || !(this.viewShut(k) || this.viewNarrow(k))) continue
+        const side = R.side[k]
+        if (side < 0) continue
+        const i = k % GRID
+        const j = (k - i) / GRID
+        const cx = cellToWorld(i)
+        const cz = cellToWorld(j)
+        const [sx, sz] = DIRS[side] // toward the building
+        const ex = Math.abs(sz) // along the street
+        const ez = Math.abs(sx)
+        const w = this.net.isJ(k) ? CELL : CARRIAGEWAY
+        const depth = Math.min(1, R.cover[k]) * w + (CELL - w) / 2 // from the edge of the cell on the building's side
+        // the same stones every time for this cell
+        const rng = new Rng((k * 2654435761) >>> 0)
+        const n = Math.round(24 + 70 * Math.min(1, R.cover[k]))
+        for (let q = 0; q < n; q++) {
+          const a = rng.float(0, 1) ** 0.7 * depth // thicker toward the building
+          const b = rng.float(-CELL / 2, CELL / 2)
+          const off = CELL / 2 - a
+          const x = cx + sx * off + ex * b
+          const z = cz + sz * off + ez * b
+          const size = rng.float(0.5, 1.9) * (1 - 0.45 * (a / Math.max(depth, 1)))
+          spots.push({ x, z, y: this.world.groundAt(x, z) + 0.02, yaw: rng.float(0, Math.PI), tilt: rng.float(-0.35, 0.35), sx: size, sy: size * rng.float(0.45, 0.95), sz: size * rng.float(0.6, 1.2), color: SHADES[rng.int(0, SHADES.length - 1)] })
+        }
+      }
+    this.placeInstances('spill', (cap) => new THREE.InstancedMesh(spillGeometry(), new THREE.MeshStandardMaterial({ roughness: 0.95, flatShading: true }), cap), spots)
   }
 
   /**
@@ -722,8 +827,7 @@ export class CityLife {
    */
   drawBarriers() {
     if (!this.road) return
-    const view = this.closureView
-    const shut = view ? (k) => !!bitAt(view, k) : (k) => this.simClosed(k)
+    const shut = (k) => this.viewShut(k)
     const spots = []
     for (let k = 0; k < this.road.length; k++) {
       if (!this.road[k] || shut(k)) continue
@@ -743,24 +847,7 @@ export class CityLife {
         }
       }
     }
-    let mesh = this.barriers
-    if (!mesh || mesh.instanceMatrix.count < spots.length) {
-      if (mesh) {
-        this.group.remove(mesh)
-        mesh.dispose()
-      }
-      const cap = Math.max(64, 2 ** Math.ceil(Math.log2(spots.length + 1)))
-      mesh = this.barriers = new THREE.InstancedMesh(barrierGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 }), cap)
-      mesh.castShadow = true
-      mesh.frustumCulled = false
-      this.group.add(mesh)
-    }
-    spots.forEach((p, q) => {
-      _m.makeRotationY(p.yaw).setPosition(p.x, p.y, p.z)
-      mesh.setMatrixAt(q, _m)
-    })
-    mesh.count = spots.length
-    mesh.instanceMatrix.needsUpdate = true
+    this.placeInstances('barriers', (cap) => new THREE.InstancedMesh(barrierGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6 }), cap), spots)
   }
 
   /**
@@ -944,7 +1031,7 @@ export class CityLife {
       const key = `${this.roads?.version ?? -1}:${this.revealN}`
       if (!this.closureView && key !== this.barrierKey) {
         this.barrierKey = key
-        this.drawBarriers()
+        this.drawObstructions()
       }
     }
     // pedestrians currently out on the carriageway, per cell (for drivers to yield)
