@@ -68,6 +68,24 @@ function spillGeometry() {
   return new THREE.DodecahedronGeometry(0.62, 0).scale(1, 0.8, 1).translate(0, 0.35, 0)
 }
 
+/** A traffic cone, 0.7 m: orange with a white band, on a square base. */
+function coneGeometry() {
+  const tint = (g, hex) => {
+    _c.set(hex)
+    const n = g.attributes.position.count
+    const col = new Float32Array(n * 3)
+    for (let q = 0; q < n; q++) col.set([_c.r, _c.g, _c.b], q * 3)
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3))
+    return g.toNonIndexed()
+  }
+  return mergeGeometries([
+    tint(new THREE.BoxGeometry(0.42, 0.04, 0.42).translate(0, 0.02, 0), '#e2561b'),
+    tint(new THREE.CylinderGeometry(0.11, 0.17, 0.3, 10).translate(0, 0.19, 0), '#f06a21'),
+    tint(new THREE.CylinderGeometry(0.085, 0.11, 0.14, 10).translate(0, 0.41, 0), '#f4f4f0'),
+    tint(new THREE.CylinderGeometry(0.02, 0.085, 0.24, 10).translate(0, 0.6, 0), '#f06a21'),
+  ])
+}
+
 /** A road-closed sawhorse, 2.4 m wide, its long axis along x: red and white bars on grey legs. */
 function barrierGeometry() {
   const tint = (g, hex) => {
@@ -126,6 +144,11 @@ export class CityLife {
     this.barriers = null
     this.barrierKey = ''
     this.spill = null
+    this.cones = null
+    this.stretches = []
+    this.stretchOf = new Int32Array(N * N).fill(-1)
+    this.stretchGen = 0
+    this.stretchKey = ''
     this.seen = new Uint8Array(N * N) // cells whose closure the picture has caught up with
     this.local = new Uint8Array(N * N) // closed by the picture alone: big debris pieces at rest on the road
     this.heat = new Uint8Array(N * N) // too hot to pass beside a fire
@@ -712,6 +735,109 @@ export class CityLife {
     this.noEntry.fill(0)
     for (const b of this.blocks ?? []) if (this.blockShut(b, (k) => this.simClosed(k))) for (const k of b.cells) this.noEntry[k] = 1
     this.deadCache = null
+    const key = `${this.roads?.version ?? -1}:${this.revealN}`
+    if (key !== this.stretchKey) {
+      this.stretchKey = key
+      this.buildStretches()
+    }
+  }
+
+  /**
+   * Narrowed stretches: runs of narrowed cells (one lane left) in an open
+   * block. On a two-way street they work single file, a side at a time (see
+   * mayPass); on a one-way avenue half traffic just squeezes past.
+   */
+  buildStretches() {
+    const { carOut, net } = this
+    const of = this.stretchOf.fill(-1)
+    const list = []
+    this.stretchGen++
+    for (let k0 = 0; k0 < of.length; k0++) {
+      if (of[k0] >= 0 || !this.simNarrow(k0) || this.noEntry[k0] || net.kind[k0] === JUNCTION) continue
+      const S = { id: list.length, cells: [], twoWay: true, admitted: new Set(), owner: -1, waiting: new Map() }
+      of[k0] = S.id
+      const stack = [k0]
+      while (stack.length) {
+        const k = stack.pop()
+        S.cells.push(k)
+        if (net.kind[k] === AVENUE) S.twoWay = false
+        const i = k % GRID
+        const j = (k - i) / GRID
+        for (let d = 0; d < 4; d++) {
+          const ii = i + DIRS[d][0]
+          const jj = j + DIRS[d][1]
+          if (ii < 0 || jj < 0 || ii >= GRID || jj >= GRID) continue
+          const nk = idx(ii, jj)
+          if (of[nk] >= 0 || !this.simNarrow(nk) || net.kind[nk] === JUNCTION) continue
+          if (!(carOut[k] & (1 << d) || carOut[nk] & (1 << ((d + 2) % 4)))) continue
+          of[nk] = S.id
+          stack.push(nk)
+        }
+      }
+      list.push(S)
+    }
+    this.stretches = list
+  }
+
+  /** The two-way narrowed stretch at cell k, or null. */
+  stretchAt(k) {
+    const S = k >= 0 ? this.stretches[this.stretchOf[k]] : null
+    return S && S.twoWay ? S : null
+  }
+
+  /**
+   * May car c drive into narrowed stretch S by its cell `entry`? One side at a
+   * time: not while a car let in from another end is still on its way through,
+   * and a side that has had the lane while the other waited 12 s gives way once
+   * its last car is through.
+   */
+  mayPass(c, S, entry) {
+    if (c.passGen === this.stretchGen && c.passS === S.id) return true
+    for (const o of S.admitted) {
+      // let go of cars that left the road, or were let in but went another way
+      if (o.state !== 'drive' || o.passGen !== this.stretchGen || (!o.passIn && this.time - o.passT > 40)) {
+        S.admitted.delete(o)
+        continue
+      }
+      if (o.passEntry !== entry) return this.waitTurn(S, entry)
+    }
+    for (const [e, w] of S.waiting) {
+      if (this.time - w.seen > 2) S.waiting.delete(e) // nobody is waiting there any more
+      else if (S.owner === entry && e !== entry && this.time - w.t0 > 12) return this.waitTurn(S, entry)
+    }
+    S.owner = entry
+    S.waiting.delete(entry)
+    S.admitted.add(c)
+    c.passS = S.id
+    c.passGen = this.stretchGen
+    c.passEntry = entry
+    c.passIn = false
+    c.passT = this.time
+    return true
+  }
+
+  waitTurn(S, entry) {
+    const w = S.waiting.get(entry)
+    if (w) w.seen = this.time
+    else S.waiting.set(entry, { t0: this.time, seen: this.time })
+    return false
+  }
+
+  /**
+   * Where to drive through narrowed cell k heading dir: the middle of the lane
+   * the obstruction leaves, as a world offset from the middle of the cell
+   * ({ x, z }), or null if k isn't narrowed from the side.
+   */
+  clearLane(k, dir) {
+    if (k < 0 || !this.simNarrow(k)) return null
+    const R = this.roads
+    const s = R.side[k]
+    if (s < 0) return null
+    const [sx, sz] = DIRS[s]
+    if (sx * DIRS[dir][0] + sz * DIRS[dir][1] !== 0) return null // it lies along the road, not beside it
+    const clear = CARRIAGEWAY * (1 - Math.min(1, R.cover[k]))
+    const lat = -CARRIAGEWAY / 2 + clear / 2 // toward the obstruction is positive
+    return { x: sx * lat, z: sz * lat }
   }
 
   /**
@@ -811,6 +937,44 @@ export class CityLife {
   drawObstructions() {
     this.drawBarriers()
     this.drawSpill()
+    this.drawCones()
+  }
+
+  /**
+   * Traffic cones tapering traffic into the lane left past a narrowing, at
+   * each end of the narrowed stretch, from the kerb on the obstruction's side
+   * out to its edge.
+   */
+  drawCones() {
+    if (!this.road) return
+    const R = this.roads
+    const spots = []
+    if (R)
+      for (let k = 0; k < this.road.length; k++) {
+        if (!this.viewNarrow(k) || R.side[k] < 0) continue
+        const s = R.side[k]
+        const [sx, sz] = DIRS[s]
+        const i = k % GRID
+        const j = (k - i) / GRID
+        const edge = CARRIAGEWAY / 2 - Math.min(1, R.cover[k]) * CARRIAGEWAY // the obstruction's edge, across from the middle
+        for (let d = 0; d < 4; d++) {
+          if (DIRS[d][0] * sx + DIRS[d][1] * sz !== 0) continue // along the street only
+          const ii = i + DIRS[d][0]
+          const jj = j + DIRS[d][1]
+          if (ii < 0 || jj < 0 || ii >= GRID || jj >= GRID) continue
+          const nk = idx(ii, jj)
+          if (!this.road[nk] || this.viewNarrow(nk) || this.viewShut(nk)) continue
+          const [dx, dz] = DIRS[d]
+          for (let q = 0; q < 3; q++) {
+            const a = CELL / 2 + q * 1.6
+            const lat = edge + (CARRIAGEWAY / 2 - 0.3 - edge) * (q / 2)
+            const x = cellToWorld(i) + dx * a + sx * lat
+            const z = cellToWorld(j) + dz * a + sz * lat
+            spots.push({ x, z, y: this.heightAt(nk, x, z), yaw: 0 })
+          }
+        }
+      }
+    this.placeInstances('cones', (cap) => new THREE.InstancedMesh(coneGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55 }), cap), spots)
   }
 
   /**
@@ -1294,6 +1458,29 @@ export class CityLife {
             c.wait = 0
           }
         }
+        // a narrowed street: single file past the obstruction, a side at a time
+        if (this.simNarrow(c.k) || this.simNarrow(nk)) desired = Math.min(desired, 4)
+        if (c.passGen === this.stretchGen && c.passS >= 0) {
+          if (this.stretchOf[c.k] === c.passS) c.passIn = true
+          else if (c.passIn) {
+            this.stretches[c.passS]?.admitted.delete(c)
+            c.passS = -1
+          }
+        }
+        {
+          // the stretch ahead: the next cell, or the cell past the junction ahead
+          let entry = -1
+          if (!inter[c.k] && !inter[nk] && this.stretchOf[nk] >= 0 && this.stretchOf[c.k] !== this.stretchOf[nk]) entry = nk
+          else if (inter[nk] && !inter[c.k]) {
+            const out = c.planK === nk ? this.turnExit(nk, c.dir, c.planDir) : this.beyond(nk, c.dir)
+            if (this.stretchOf[out] >= 0) entry = out
+          }
+          const S = this.stretchAt(entry)
+          if (S && !this.mayPass(c, S, entry)) {
+            desired = Math.min(desired, Math.sqrt(2 * 5.5 * Math.max(0, (0.42 - c.t) * c.path.len)))
+            if (c.t >= 0.42) desired = 0
+          }
+        }
         if (desired < 0.3 && c.speed < 0.3) c.wait += dt
         else c.wait = 0
         if (c.wait > 90) this.respawn(c) // last resort: wreckage has sealed the road
@@ -1572,12 +1759,24 @@ export class CityLife {
     else if (dir !== inDir) c.lane = dir === (inDir + 1) % 4 ? 0 : 1 // right turns into the kerb lane, left into the inner lane
     else if (net.kind[k] === AVENUE && Math.random() < 0.12 && this.laneFree(c, k, next, dir, 1 - c.lane)) c.lane = 1 - c.lane // occasional, gradual lane change
     else if (net.kind[prevK] !== AVENUE && net.kind[k] === AVENUE) c.lane = Math.random() < 0.5 ? 0 : 1
+    // squeeze past a narrowing on an avenue: into the lane away from it
+    const tight = this.clearLane(next, dir) ? next : this.clearLane(k, dir) ? k : -1
+    if (avenueAhead && tight >= 0) {
+      const [rx0, rz0] = right(dir)
+      const [sx0, sz0] = DIRS[this.roads.side[tight]]
+      c.lane = rx0 * sx0 + rz0 * sz0 > 0 ? 1 : 0 // obstruction on the right: the inner lane
+    }
     const offOut = avenueAhead ? (c.lane ? -2.4 : 1.1) : LANE
     const [ex, ez] = DIRS[dir]
     const [rx, rz] = right(dir)
     const cx = cellToWorld(i)
     const cz = cellToWorld(j)
-    const p3 = { x: cx + ex * CELL * 0.5 + rx * offOut, z: cz + ez * CELL * 0.5 + rz * offOut }
+    let p3 = { x: cx + ex * CELL * 0.5 + rx * offOut, z: cz + ez * CELL * 0.5 + rz * offOut }
+    // single file on a two-way street: the middle of the lane that's left
+    if (!avenueAhead && tight >= 0) {
+      const off = this.clearLane(tight, dir)
+      p3 = { x: cx + ex * CELL * 0.5 + off.x, z: cz + ez * CELL * 0.5 + off.z }
+    }
     if (!p0) {
       const [qx, qz] = right(inDir)
       const off = this.laneOffset(k, c.lane)
