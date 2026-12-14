@@ -1,0 +1,111 @@
+# Operations update: plan
+
+The response to a disaster becomes something you can see and steer: fire engines, rescue squads, ambulances and boats leave their stations, drive the real streets, get held up by rubble and floodwater, and work at a specific fire or collapse. This covers the earthquake and the typhoon.
+
+Branch: `feat/operations-update`, cut from `feat/ui-rework` (the HUD and replay rework this update builds on). One commit per step below, so each change can be reviewed on its own.
+
+---
+
+## 1. What the game has now
+
+The response is **a formula, not units.** Nothing drives anywhere.
+
+| What | Where | How it works today |
+|---|---|---|
+| Firefighting (quake) | `quakeSim.js` `ext(b)` | Each burning building is put out with a chance per hour. The chance grows with the number of working stations within 500 m (straight line) and with the water supply. The code says "until crews are modelled on the map". |
+| Search & rescue (quake) | `quakeSim.js` `dynamics` | Neighbours (5%/h of the trapped, 1.5%/h after 12 h), plus ~6 people/h per station. The rescue is spread over every collapse at once. |
+| Hospital surge (quake) | `quakeSim.js` | Throughput and beds per working hospital. The injured reach it instantly. |
+| Boat rescue (typhoon) | `floodImpact.js` | ~25 people/h per station that isn't flooded (or every station, with the "pre-position boats" plan step). Most endangered first, anywhere in the city. |
+| Typhoon fires | `stormRun.js` `stepTyFire` | Put out by the rain alone (`0.4 + rain/5` per hour). Fire stations play no part. |
+| Emergency vehicles | `cityLife.js` | Police cars and ambulances are random traffic and respond to nothing. |
+
+**Road blockages live only in the 3D layer.** `CityLife.block()` is called from the renderer (`world.js` collapse heaps, settled debris), from `game.js` (landslides, closed bridges) and from `WindDamage` (trees, poles). Collapse rubble uses `Math.random()`. So:
+* the simulation that decides deaths can't see a blocked street;
+* the quake shadow run (`this.shadow`) and the typhoon worker runs have no blockages at all;
+* blockages aren't deterministic for a seed, and the replay can't show them.
+
+This has to be fixed first, or crews would be routed on roads the outcome model doesn't know about.
+
+## 2. Design rules
+
+1. **The response is simulated headless.** Units, routes and work rates live in the engine (like `StormRun`), so the live run, the quake shadow and the typhoon workers run the same code. `CityLife` only draws what the engine reports.
+2. **Deterministic for a seed.** Every random draw goes through the sim's `Rng`, per unit or per incident, in the spirit of the common random numbers from phase 5b. A change to one station shouldn't reshuffle every later fire.
+3. **Calibrate against today.** With auto-dispatch and today's stations, the totals for the reference scenarios should stay close to the current numbers unless there's a reason they shouldn't. Before/after numbers go in this doc for each step.
+4. **Auto first, player second.** Auto-dispatch is the default and is good enough to play without touching it. Manual control is an override.
+5. **Real benchmarks, flagged.** Rates come from published sources where possible. Anything not yet checked is marked **(verify)**.
+
+## 3. Phases
+
+Each numbered item is one commit.
+
+### Phase 1: roads the simulation can see
+
+1.1 **`roadState.js`: road state owned by the engine.** One headless class per run holds each road cell's state: open, rubble (closed until cleared), tree/pole (closed, quick to clear), closed bridge, flooded (depth from the flood solver: slow at ~0.15 m, closed to trucks at ~0.5 m **(verify)**), and too hot beside a fire. `QuakeSim` and `StormRun` write to it with their own `Rng`. Collapse rubble moves from `world.js` into `QuakeSim` so it's decided where the collapse is decided.
+
+1.2 **`CityLife` reads the engine's road state.** Its own `rubble` array goes; `blocked` is the engine's closed cells plus the local fire heat it already computes. Debris pieces that settle on a road (`pieceSettled`) stay visual-only, or report to the engine as a "slow" cell, not a closed one. The typhoon's `WindDamage` writes to the road state, not to `life`, so the worker runs see fallen trees too.
+
+1.3 **Road state in the replay.** Each timeline frame stores the closed cells (a bitset), so scrubbing back shows the streets as they were.
+
+*Check:* the same seed gives the same blockages twice. The quake shadow and the typhoon workers report blocked roads. Traffic still avoids rubble.
+
+### Phase 2: routing
+
+2.1 **`routing.js`.** Travel time over the road grid (100 × 100 cells, 10 m each): Dijkstra from each station and hospital, re-run only when the road state changes. Speeds by road kind (avenue, street, junction), slowed in shallow water. Boats route over water deep enough to float in (~0.5 m **(verify)**), starting from their station or the staging shelter. Gives `timeFrom(station, cell)`, the route as a list of cells, and which facilities are cut off.
+
+2.2 **Arrivals from outside the district.** Roads that leave the map (`edgeEntries`) are where mutual aid arrives from neighbouring towns, after a delay that depends on the scale of the disaster. Routes start from those edges.
+
+*Check:* a headless script (in `scripts/`) prints travel times from each station before and after blocking a bridge. A station surrounded by rubble shows as cut off.
+
+### Phase 3: units and dispatch (headless)
+
+3.1 **`operations.js`: units and incidents.** Units per station: fire engines, a rescue squad, boats in a flood. Ambulances per hospital. Incidents are made by the sims: a building on fire, a collapse with people trapped, a seriously injured person waiting, people in a flooded building in danger. Unit states: available → turnout → en route (along the route, at road speed) → on scene → returning, or carrying patients. A unit at a station that collapses or floods is lost or stuck.
+
+3.2 **Auto-dispatch.** Nearest available unit by travel time, highest priority first: lives at risk, then fire spread risk (neighbours, wind), then property. Reassess when a unit frees up or the roads change.
+
+3.3 **Quake: crews replace the formulas.** Firefighting: only engines on scene put a fire out, at a rate set by crews and water supply. Rescue: squads work collapse by collapse, which makes the falling survival rate (already modelled) depend on when a squad gets there. Neighbour rescue stays as it is. Injured: ambulances carry them to a working hospital; the hospital's capacity is unchanged.
+
+3.4 **Typhoon: boats and engines replace the formulas.** Boats go building by building, carrying a set number of people to the nearest shelter. "Pre-position rescue boats" in the evacuation plan now physically moves them. Typhoon fires use engines like the quake.
+
+3.5 **Calibration pass.** Rerun the reference scenarios (a set of fixed quake scenarios and seeds, chosen here and listed in this doc; Haiyan and Ketsana on the cities used in phase 5b) and record before/after deaths, rescues and fires burnt out here. Tune turnout times and work rates to stay in range of today's totals with today's stations.
+
+*Check:* headless runs are repeatable for a seed. A city with its only fire station cut off by rubble now does visibly worse than one whose station can get out.
+
+### Phase 4: vehicles on the map
+
+4.1 **Responder vehicles in `CityLife`.** Each unit en route is a vehicle that follows its route through the existing car model: a route overrides the random turn in `enterCell`, and the vehicle keeps the lane, signal and car-following behaviour. Flashing lights at night and by day; ordinary cars ahead pull over and stop; responders may pass red lights slowly. A unit on scene parks beside the building.
+
+4.2 **Models.** Ambulance from the Quaternius set (already loaded). A fire engine (red, ladder) and a rescue truck built like the existing procedural vehicles in `assets.js`. A rescue boat for the flood water.
+
+4.3 **In the replay.** Unit positions go into each timeline frame and are drawn when scrubbing back.
+
+*Check:* in the browser, an engine leaves the station, takes the detour round a blocked street and stops at the fire; the fire goes out on screen while it's there.
+
+### Phase 5: the player directs the response
+
+5.1 **Operations panel in the HUD.** Incidents (what, where, people involved, how long waiting) and units (state, where, ETA). Clicking either one moves the camera to it.
+
+5.2 **Manual dispatch.** Select a unit, then an incident, to send it there; auto-dispatch keeps running for everything else. Per-incident "hold" and "priority".
+
+5.3 **Road-clearing crews.** A loader or chainsaw crew per station, sent to a blocked cell (by the player or by auto-dispatch, to reopen a route to a facility). Rates from phase 5b: a chainsaw crew clears ~6 sections a day; rubble is much slower **(verify)**.
+
+*Check:* sending a unit by hand overrides auto-dispatch; clearing a road reopens the shorter route.
+
+### Phase 6: preparing the response
+
+6.1 **Preparation tools.** Extra engines or boats for a station, a rescue squad trained for collapsed buildings (USAR), backup water for firefighting (tanks, in the spirit of the quake's `waterOk`), a staging point you can place. Each with a cost, as with the other upgrades.
+
+6.2 **Results and report.** Response times (median and worst), units lost, facilities cut off and for how long, lives the response saved (compared with the shadow runs), and lessons such as "the only station was cut off by rubble for 3 hours".
+
+6.3 **Research note.** Benchmarks used and their sources, in the style of `typhoon-prep-research.md` §5, and this doc marked done.
+
+## 4. Benchmarks to check before phase 3
+
+* Fire engine turnout and travel time targets (e.g. NFPA 1710: ~1 min turnout, ~4 min travel for the first engine) **(verify)**.
+* Survival of trapped people over time, and how many a USAR team extracts per hour from light and heavy collapse **(verify)**.
+* Rescue boat capacity and trip times in urban floods (e.g. Ondoy, Harvey) **(verify)**.
+* Ambulance capacity and handover times **(verify)**.
+* Water depths that stop fire engines and ambulances **(verify)**.
+
+## 5. Not in this update
+
+The longer recovery, from §4.3 of `typhoon-prep-research.md`: power restoration crews, shelter supplies, disease treatment, debris clearing over days, and Build Back Better rebuilding. These need a days-long clock after the event and are the next update. Road clearing in 5.3 covers only the first hours, to get crews through.
