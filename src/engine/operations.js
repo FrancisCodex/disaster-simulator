@@ -178,7 +178,7 @@ export class Operations {
     if (u.state === 'outside' || c < 0) {
       let best = Infinity
       c = -1
-      for (const e of R.openEdges(f.mode))
+      for (const e of R.openEdges(f.mode === 'crew' ? 'road' : f.mode))
         if (f.time[e] < best) {
           best = f.time[e]
           c = e
@@ -201,22 +201,43 @@ export class Operations {
     const turnout = u.state === 'idle' && !u.aid && u.cell === this.homeCell(u) ? TURNOUT[u.type] : 0
     if (u.state === 'outside') {
       let best = Infinity
-      for (const e of R.openEdges(f.mode)) best = Math.min(best, f.time[e])
-      return best + turnout
+      for (const e of R.openEdges(f.mode === 'crew' ? 'road' : f.mode)) best = Math.min(best, f.time[e])
+      return best + turnout + (f.walk ?? 0)
     }
     let c = u.cell
     let T = c >= 0 ? f.time[c] : Infinity
     if (!(T < Infinity) && u.home && u.state === 'idle') T = R.toBuilding(f, u.home).time
-    return T + turnout
+    return T + turnout + (f.walk ?? 0)
   }
 
   homeCell(u) {
     return u.homeCell ?? (u.homeCell = u.cell)
   }
 
+  /**
+   * The field a unit follows to building b: home by its own doors, to a job
+   * or a hospital as close as the streets allow, walking the rest (f.walk).
+   */
+  fieldFor(type, b, state) {
+    if (state === 'return') return this.router.fieldFrom(MODE[type], b)
+    // to a job an engine or rescue crew may finish on foot over a closed street's rubble
+    // (an ambulance has to get to its patients: those carried out by hand are the simulation's)
+    return this.router.fieldTo(state === 'enroute' && MODE[type] === 'road' && !CARRY[type] ? 'crew' : MODE[type], b)
+  }
+
+  /** Where unit u's vehicle stops on route R: the last cell before it would have to leave the open streets. */
+  parkCell(R) {
+    let k = R.cells[0]
+    for (const c of R.cells) {
+      if (this.roads.closed[c]) break
+      k = c
+    }
+    return k
+  }
+
   /** Send unit u to building b, leaving at t (after turnout if it's waiting at its station). */
   go(u, b, t, state) {
-    const f = this.router.fieldFrom(MODE[u.type], b)
+    const f = this.fieldFor(u.type, b, state)
     const turnout = u.state === 'idle' && !u.aid && u.cell === this.homeCell(u) ? TURNOUT[u.type] : 0
     const r = this.routeTo(u, f, t, t + turnout)
     if (!r) return false
@@ -224,7 +245,7 @@ export class Operations {
     u.route = r
     u.target = b
     u.state = state
-    u.until = r.times[r.times.length - 1]
+    u.until = r.times[r.times.length - 1] + (f.walk ?? 0)
     return true
   }
 
@@ -252,10 +273,11 @@ export class Operations {
       if (u.route) u.cell = this.cellAt(u, Math.min(t, u.until))
       if (rerouted && u.route && u.target && u.until > t) {
         // the best way to the same place on the streets as they are now, from where the unit is
-        const r = this.routeTo(u, this.router.fieldFrom(MODE[u.type], u.target), t, Math.max(t, u.route.times[0]))
+        const f = this.fieldFor(u.type, u.target, u.state)
+        const r = this.routeTo(u, f, t, Math.max(t, u.route.times[0]))
         if (r) {
           u.route = r
-          u.until = r.times[r.times.length - 1]
+          u.until = r.times[r.times.length - 1] + (f.walk ?? 0)
         } else if (u.state !== 'transport') {
           // cut off on the way: it drops this job
           const inc = u.job
@@ -268,6 +290,7 @@ export class Operations {
       const at = u.until
       switch (u.state) {
         case 'enroute': {
+          if (u.route) u.cell = this.parkCell(u.route)
           u.route = null
           const inc = u.job
           if (!inc) {
@@ -339,8 +362,8 @@ export class Operations {
     let best = null
     let bt = Infinity
     for (const b of list) {
-      const f = this.router.fieldFrom(MODE[u.type], b)
-      const T = u.cell >= 0 ? f.time[u.cell] : Infinity
+      const f = this.fieldFor(u.type, b, 'transport')
+      const T = u.cell >= 0 ? f.time[u.cell] + f.walk : Infinity
       if (T < bt) {
         bt = T
         best = { b }
@@ -355,17 +378,23 @@ export class Operations {
   dispatch(t) {
     const free = this.units.filter((u) => !u.job && !u.lost && (u.state === 'idle' || u.state === 'return' || u.state === 'outside') && (u.state !== 'outside' || u.arrives <= t))
     if (!free.length) return
-    const list = [...this.incidents.values()].sort((a, b) => b.priority - a.priority)
-    for (const inc of list) {
-      for (const [type, want] of Object.entries(inc.need)) {
+    const types = new Set(free.map((u) => u.type))
+    for (const type of types) {
+      // an ambulance or boat is no use with nowhere to take people
+      if (CARRY[type] && this.hooks.destinations && !this.hooks.destinations(type).length) continue
+      // each kind of unit ranks the incidents its own way (inc.rank[type]), else by inc.priority
+      const rank = (inc) => inc.rank?.[type] ?? inc.priority
+      const list = [...this.incidents.values()].filter((inc) => inc.need[type]).sort((a, b) => rank(b) - rank(a))
+      let left = free.filter((u) => u.type === type)
+      for (const inc of list) {
+        if (!left.length) break
         let have = 0
         for (const u of inc.units) if (u.type === type) have++
-        while (have < want) {
-          const f = this.router.fieldFrom(MODE[type], inc.b)
+        while (have < inc.need[type] && left.length) {
+          const f = this.fieldFor(type, inc.b, 'enroute')
           let best = null
           let bt = Infinity
-          for (const u of free) {
-            if (u.type !== type || u.job) continue
+          for (const u of left) {
             const T = this.eta(u, f)
             if (T < bt) {
               bt = T
@@ -373,6 +402,7 @@ export class Operations {
             }
           }
           if (!best || !this.send(best, inc)) break
+          left = left.filter((u) => u !== best)
           have++
         }
       }

@@ -16,6 +16,7 @@
 import { GRID, CELL } from './config.js'
 import { idx } from './cityGen.js'
 import { analyzeRoads, DIRS, AVENUE, JUNCTION, BEND } from './roadNet.js'
+import { BRIDGE } from './roadState.js'
 
 /** Emergency driving speeds (m/s) by kind of road cell: lights on, but a city grid. (verify) */
 export const ROAD_SPEED = { avenue: 13, street: 9, junction: 6 }
@@ -30,6 +31,11 @@ export const DEPTH_REFRESH = 300
 export const NARROW_SLOW = 0.4
 /** How far (cells) a building may stand back from the street across its own lot. */
 export const LOT_DEPTH = 4
+/** How far (cells) a crew will carry its gear on foot from where it has to leave the vehicle, and how fast (m/s). */
+export const WALK_CELLS = 6
+export const WALK_SPEED = 1
+/** A crew climbing a closed street's rubble on foot with its gear (m/s) (verify). */
+export const CLIMB_SPEED = 0.3
 
 /** How much shallow water slows a truck: none below 15 cm, crawling near DRIVE_DEPTH. */
 function wading(d) {
@@ -112,11 +118,17 @@ export class Router {
     }
   }
 
-  /** Speed (m/s) through cell k for 'road' (engines, ambulances) or 'boat' (towed by road, then afloat); 0 where it can't go. */
+  /**
+   * Speed (m/s) through cell k for 'road' (engines, ambulances), 'boat' (towed
+   * by road, then afloat), or 'crew': a road crew going to a job, who leave the
+   * vehicle where a street is closed and climb on over the rubble (not over a
+   * fallen bridge); 0 where it can't go.
+   */
   speed(mode, k) {
     const d = this.depth ? this.depth[k] : 0
     if (mode === 'boat' && d >= BOAT_DEPTH && this.city.buildingAt[k] < 0) return BOAT_SPEED
-    if (!this.roads.road[k] || this.roads.closed[k]) return 0
+    if (!this.roads.road[k]) return 0
+    if (this.roads.closed[k]) return mode === 'crew' && !(this.roads.closed[k] & BRIDGE) && d < DRIVE_DEPTH ? CLIMB_SPEED : 0
     return this.base[k] * wading(d) * (this.roads.narrow[k] ? NARROW_SLOW : 1)
   }
 
@@ -197,7 +209,41 @@ export class Router {
       }
     }
     const f = { mode, time, from, version: this.roads.version }
-    if (ck) this.cache.set(ck, f)
+    if (ck) {
+      if (this.cache.size >= 256) this.cache.clear() // fields are 120 kB each: keep the ones in use
+      this.cache.set(ck, f)
+    }
+    return f
+  }
+
+  /**
+   * Where a crew going to building b can stop: its door cells if any are
+   * open, else the nearest open cells within WALK_CELLS of the building, from
+   * which the crew walks in over the rubble. { cells, walk } with the walk in
+   * seconds.
+   */
+  approach(mode, b) {
+    const door = this.doorCells(mode, b)
+    if (door.length) return { cells: door, walk: 0 }
+    for (let r = 1; r <= LOT_DEPTH + WALK_CELLS; r++) {
+      const out = []
+      for (let j = b.y - r; j <= b.y + b.d - 1 + r; j++)
+        for (let i = b.x - r; i <= b.x + b.w - 1 + r; i++) {
+          if (i < 0 || j < 0 || i >= GRID || j >= GRID) continue
+          if (i > b.x - r && i < b.x + b.w - 1 + r && j > b.y - r && j < b.y + b.d - 1 + r) continue
+          const k = idx(i, j)
+          if (this.passable(mode, k)) out.push(k)
+        }
+      if (out.length) return { cells: out, walk: (r * CELL) / WALK_SPEED }
+    }
+    return { cells: [], walk: 0 }
+  }
+
+  /** The field toward building b for a crew going there (see approach), cached by its id; f.walk is the last stretch on foot (s). */
+  fieldTo(mode, b) {
+    const a = this.approach(mode, b)
+    const f = this.field(mode, a.cells, `a${b.id}`)
+    f.walk = a.walk
     return f
   }
 
