@@ -6,6 +6,7 @@ import * as THREE from 'three'
 import { shapeOf } from './archetypes.js'
 import { BLD_TEXELS, makeBodyMaterial, makeDetailMaterial, makePartsDepthMaterial } from './materials.js'
 import { debrisModel } from './debrisModels.js'
+import { detailModels } from './detailModels.js'
 
 const FLAT = (g) => {
   const n = g.index ? g.toNonIndexed() : g
@@ -56,7 +57,9 @@ function partGeometries() {
 function instanced(base, n) {
   const g = new THREE.InstancedBufferGeometry()
   g.index = base.index
-  for (const k of ['position', 'normal', 'uv']) if (base.attributes[k]) g.setAttribute(k, base.attributes[k])
+  // the detail shader shades by aShade: plain white on a shape that has none
+  if (!base.attributes.aShade) base.setAttribute('aShade', new THREE.BufferAttribute(new Float32Array(base.attributes.position.count * 3).fill(1), 3))
+  for (const k of ['position', 'normal', 'uv', 'aShade']) if (base.attributes[k]) g.setAttribute(k, base.attributes[k])
   g.instanceCount = n
   return g
 }
@@ -86,6 +89,8 @@ export class BuildingParts {
     this.dispose(false)
     const n = Math.max(1, list.length)
     this.list = list
+    // the details modelled in Blender (detailModels.js) that have loaded: the archetypes use them from now on
+    Object.assign(this.geos, detailModels())
     this.shapes = list.map((b) => shapeOf(b, this.cell))
     // rows after the buildings belong to wreckage: one per broken piece
     this.fragRow0 = n
@@ -410,7 +415,7 @@ export class BuildingParts {
     this.tex?.dispose()
     this.tex = null
     if (all) {
-      for (const g of Object.values(this.geos)) g.dispose()
+      for (const g of Object.values(this.geos)) if (!g.userData.model) g.dispose()
       this.bodyBase.dispose()
     }
   }

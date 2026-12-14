@@ -21,6 +21,7 @@ import { loadModels } from './quaternius.js'
 import { loadCarModels } from './carModels.js'
 import { loadPropModels } from './propModels.js'
 import { loadDebrisModels } from './debrisModels.js'
+import { loadDetailModels } from './detailModels.js'
 import { loadResponderModels } from './responderModels.js'
 import { Wreckage } from './wreckage.js'
 import { buildingPeriod } from './quakeSim.js'
@@ -180,6 +181,8 @@ export class World {
       this.debris.setModels(m)
       this.life.useDebrisModels()
     })
+    // the building details modelled in Blender (scripts/blender/details.py): the next city built uses them
+    loadDetailModels()
     // the emergency vehicles modelled in Blender (scripts/blender/responders.py)
     loadResponderModels().then((m) => this.life.setResponderModels(m))
     // the district is always shown as a cut-away block; the generated landscape
