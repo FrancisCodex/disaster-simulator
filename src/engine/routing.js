@@ -84,7 +84,7 @@ export class Router {
     this.city = city
     this.roads = roads
     this.depth = depth
-    const net = analyzeRoads(city)
+    const net = (this.net = analyzeRoads(city))
     // free-flow speed (m/s) of each road cell
     const N = GRID * GRID
     this.base = new Float32Array(N)
@@ -193,6 +193,44 @@ export class Router {
     return this.field(mode, this.doorCells(mode, b), `b${b.id}`)
   }
 
+  /**
+   * The road cells on the district's edge where a road runs on off the map:
+   * where crews from neighbouring towns (mutual aid) come in. A road running
+   * along the edge doesn't lead out; nor does a bridge deck (the river leaves
+   * the map, not the road).
+   */
+  edgeCells() {
+    if (!this._edges) {
+      const { net } = this
+      const out = new Set()
+      for (let q = 0; q < GRID; q++)
+        for (const [i, j, d] of [
+          [q, 0, 3],
+          [q, GRID - 1, 1],
+          [0, q, 2],
+          [GRID - 1, q, 0],
+        ]) {
+          const k = idx(i, j)
+          if (!this.roads.road[k] || this.city.bridge?.[k]) continue
+          const kind = net.kind[k]
+          // the road's own axis points off the map (1: east–west, 2: north–south), or a junction opens that way
+          if (kind === JUNCTION || kind === BEND || net.axis[k] === (d % 2 === 0 ? 1 : 2)) out.add(k)
+        }
+      this._edges = [...out]
+    }
+    return this._edges
+  }
+
+  /** The edge cells mode can come in by now (open and, in a flood, not too deep). */
+  openEdges(mode) {
+    return this.edgeCells().filter((k) => this.passable(mode, k))
+  }
+
+  /** The field from outside the district: from every edge road that is still open. */
+  fieldFromEdges(mode) {
+    return this.field(mode, this.edgeCells(), 'edge')
+  }
+
   /** Seconds from the field's source to building b (its nearest usable door cell), and that cell; Infinity, -1 if it can't be reached. */
   toBuilding(f, b) {
     let best = Infinity
@@ -214,12 +252,13 @@ export class Router {
   }
 
   /**
-   * How cut off building b is: whether anything of mode can leave it, and the
-   * share of the district's open road cells it can reach.
+   * How cut off building b is: how many ways out mode has, the share of the
+   * district's open road cells it can reach, and whether help from outside
+   * the district can get to it.
    */
   access(mode, b) {
     const doors = this.doorCells(mode, b)
-    if (!doors.length) return { doors: 0, reach: 0 }
+    if (!doors.length) return { doors: 0, reach: 0, outside: false }
     const f = this.fieldFrom(mode, b)
     let open = 0
     let got = 0
@@ -228,6 +267,6 @@ export class Router {
       open++
       if (f.time[k] < Infinity) got++
     }
-    return { doors: doors.length, reach: open ? got / open : 0 }
+    return { doors: doors.length, reach: open ? got / open : 0, outside: this.toBuilding(this.fieldFromEdges(mode), b).time < Infinity }
   }
 }
