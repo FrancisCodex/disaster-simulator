@@ -1326,6 +1326,8 @@ export class Game {
       this.population = this.quake.population
       this.pushLog(0, `A normal day in ${city.name}. ${stats.present.toLocaleString()} people are in the district…`, 'info')
     }
+    // the street traffic follows the streets the simulation closes
+    this.world.life.attachRoads((this.run ?? this.quake).roads)
     // people on the streets and in cars are part of the population too
     this.world.life.buildFields()
     this.world.life.stats = { pedDead: 0, carDead: 0, carsCrushed: 0, swept: 0 }
@@ -1838,11 +1840,11 @@ export class Game {
       if (!this.groundT || now - this.groundT > 500) {
         this.groundT = now
         w.updateGround(G)
-        // landslide debris cuts the roads it crosses
+        // the roads landslide debris cut (closed by the simulation) show as closed now that the slide is drawn
         for (const sl of G.slides) {
-          if (sl.blocked) continue
-          sl.blocked = true
-          for (const k of [...sl.cells, ...sl.dep.map((d) => d.k)]) if (w.life.road[k]) w.life.block(k)
+          if (sl.shown) continue
+          sl.shown = true
+          for (const k of [...sl.cells, ...sl.dep.map((d) => d.k)]) w.life.reveal(k)
         }
       }
     }

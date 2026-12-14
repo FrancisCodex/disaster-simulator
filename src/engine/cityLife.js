@@ -20,6 +20,7 @@ import { KERB } from './roads.js'
 import { analyzeRoads, AVENUE, JUNCTION, STREET, END, BEND } from './roadNet.js'
 import { vehicleModelMaterial } from './quaternius.js'
 import { mmiFromPga } from './quakePhysics.js'
+import { TREE, POLE } from './roadState.js'
 
 /** Fear (0..1) from felt shaking (surface PGA in g): none at intensity IV (felt outdoors by few), ¼ at V, ½ at VI, ¾ at VII, full at VIII. */
 const PANIC = 0.88 // fear above which people run blindly
@@ -92,8 +93,13 @@ export class CityLife {
     this.deadCache = null
     const road = net.road
     this.road = road
-    this.blocked = new Uint8Array(N * N) // impassable now: rubble, closed bridges, fire
-    this.rubble = new Uint8Array(N * N) // blocked for good (rubble, landslides, closed bridges)
+    this.blocked = new Uint8Array(N * N) // impassable now: closed by the simulation and shown, big debris, fire
+    // The simulation's RoadState (attachRoads) decides which streets are closed.
+    // Rubble, bridges and landslides block traffic only once the picture shows
+    // them (reveal): a collapse is decided an instant before it is animated.
+    this.roads = null
+    this.seen = new Uint8Array(N * N) // cells whose closure the picture has caught up with
+    this.local = new Uint8Array(N * N) // closed by the picture alone: big debris pieces at rest on the road
     this.heat = new Uint8Array(N * N) // too hot to pass beside a fire
     // cars: where they may drive next; pedestrians: where the sidewalks go
     const carOut = net.carOut
@@ -638,27 +644,51 @@ export class CityLife {
     return Math.abs(perp) < 2.8
   }
 
-  /** Close road cell k for good (rubble, a landslide, a closed bridge). */
+  /** Follow the simulation's street closures (a RoadState), or none (null). */
+  attachRoads(roads) {
+    this.roads = roads
+    this.seen.fill(0)
+    this.refreshBlocked()
+  }
+
+  /** Is road cell k closed to traffic by the simulation, as far as the picture shows? */
+  simClosed(k) {
+    const c = this.roads?.closed[k]
+    // fallen trees and poles show as soon as they fall; the rest once revealed
+    return !!c && (this.seen[k] || c & (TREE | POLE))
+  }
+
+  refreshBlocked() {
+    for (let k = 0; k < this.blocked.length; k++) this.blocked[k] = this.simClosed(k) | this.local[k] | this.heat[k]
+    this.deadCache = null
+  }
+
+  /** The picture now shows whatever closes road cell k. */
+  reveal(k) {
+    this.seen[k] = 1
+    if (this.simClosed(k)) {
+      this.blocked[k] = 1
+      this.deadCache = null
+    }
+  }
+
+  /** Building b's collapse is on screen: the streets its rubble closed are blocked. */
+  revealAround(b) {
+    for (const k of this.roads?.cause.get(b.id) ?? []) this.reveal(k)
+  }
+
+  /** Close road cell k for traffic only: a big debris piece lies on it. The simulation doesn't know. */
   block(k) {
-    this.rubble[k] = 1
+    this.local[k] = 1
     this.blocked[k] = 1
+    this.deadCache = null
   }
 
-  blockAround(b) {
-    // rubble spills into the street around a collapsed building
-    for (let j = b.y - 1; j <= b.y + b.d; j++)
-      for (let i = b.x - 1; i <= b.x + b.w; i++) {
-        if (i < 0 || j < 0 || i >= GRID || j >= GRID) continue
-        const k = idx(i, j)
-        if (this.road[k] && Math.random() < 0.6) this.block(k)
-      }
-  }
-
-  /** A badly damaged bridge is closed: traffic stops at its ends and nobody walks onto it. */
+  /** A badly damaged bridge is shown closed: traffic stops at its ends and nobody walks onto it. */
   closeBridge(sp) {
     for (let i = sp.i0 + 1; i < sp.i1; i++) {
       const k = idx(i, sp.j)
-      this.block(k)
+      this.reveal(k)
       this.walkOut[k] = 0
     }
     this.deadCache = null
@@ -787,8 +817,7 @@ export class CityLife {
         const j = Math.floor((tr.z + HALF) / CELL)
         scorch(i, j, i, j)
       }
-      for (let k = 0; k < this.blocked.length; k++) this.blocked[k] = this.rubble[k] | this.heat[k]
-      this.deadCache = null
+      this.refreshBlocked()
     }
     // pedestrians currently out on the carriageway, per cell (for drivers to yield)
     this.crossing = new Map()

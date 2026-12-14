@@ -446,7 +446,6 @@ export class WindDamage {
           // (counted here, with or without traffic to stop: the report's runs have none)
           if (this.roads ? this.roads.close(k, TREE) : !this.treeBlocked.has(k)) {
             this.treeBlocked.add(k)
-            this.life?.block(k)
             this.stats.roads++
             this.pending.roads++
           }
@@ -497,7 +496,6 @@ export class WindDamage {
       const k = idx(i, j)
       if (this.city.cellType[k] === CELL_ROAD && !this.roads?.isClosed(k) && this.rng.chance(0.3)) {
         this.roads?.close(k, POLE)
-        life.block(k)
         this.stats.roads++
         this.pending.roads++
       }

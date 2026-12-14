@@ -1877,7 +1877,7 @@ export class World {
     this.updateBuilding(b)
     // chips resting on its roof fall onto the rubble
     this.debris.wakeNear(b.cx, b.cz, Math.max(b.fw, b.fd) * 0.6 + 1)
-    this.life.blockAround(b)
+    this.life.revealAround(b)
     this.rubbleDirty = true
   }
 
