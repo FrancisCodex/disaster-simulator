@@ -19,6 +19,7 @@ import { buildRoadMeshes } from './roads.js'
 import { Subsurface } from './subsurface.js'
 import { loadModels } from './quaternius.js'
 import { loadCarModels } from './carModels.js'
+import { loadPropModels } from './propModels.js'
 import { loadResponderModels } from './responderModels.js'
 import { Wreckage } from './wreckage.js'
 import { buildingPeriod } from './quakeSim.js'
@@ -167,6 +168,11 @@ export class World {
         this.life.models = m
         this.onAssetsLoaded?.()
       })
+    // the street furniture modelled in Blender (scripts/blender/props.py): swapped in where it stands
+    loadPropModels().then(() => {
+      this.life.usePropModels()
+      if (this.city && !this.propsDisturbed()) this.buildProps()
+    })
     // the emergency vehicles modelled in Blender (scripts/blender/responders.py)
     loadResponderModels().then((m) => this.life.setResponderModels(m))
     // the district is always shown as a cut-away block; the generated landscape
@@ -1173,8 +1179,10 @@ export class World {
   buildProps() {
     if (this.propGroup) {
       this.root.remove(this.propGroup)
-      this.propGroup.traverse((o) => o.geometry?.dispose())
-      this.propGroup.children[0]?.material.dispose()
+      this.propGroup.traverse((o) => {
+        if (!o.geometry?.userData.model) o.geometry?.dispose()
+        o.material?.dispose()
+      })
     }
     this.propGroup = buildProps(this.city, (x, z) => this.groundAt(x, z))
     this.root.add(this.propGroup)
@@ -1182,6 +1190,12 @@ export class World {
     const parts = []
     for (const { mesh, list } of this.propGroup.userData.parts || []) list.forEach((it, q) => parts.push({ mesh, q, it }))
     this.propIdx = this.indexByCell(parts, (p) => [p.it.x, p.it.z])
+  }
+
+  /** Has anything knocked a park prop over yet? (then they are not rebuilt) */
+  propsDisturbed() {
+    for (const { list } of this.propGroup?.userData.parts || []) if (list.some((it) => it.fallen)) return true
+    return false
   }
 
   buildTrees() {
@@ -2206,7 +2220,8 @@ export class World {
       const dz = p.it.z - z
       if (Math.hypot(dx, dz) > reach + Math.max(p.it.w, p.it.d) * 0.5) continue
       const ang = Math.hypot(dx, dz) > 0.1 ? Math.atan2(dz, dx) : Math.random() * Math.PI * 2
-      p.it.fallen = { ax: Math.cos(ang), az: Math.sin(ang), th: p.it.h > 1.5 ? 1.3 + Math.random() * 0.25 : 0.3 + Math.random() * 0.5 }
+      // a tall prop falls flat, a low one tips; a fountain or gazebo only slumps
+      p.it.fallen = { ax: Math.cos(ang), az: Math.sin(ang), th: p.it.heavy ? 0.1 + Math.random() * 0.15 : p.it.h > 1.5 ? 1.3 + Math.random() * 0.25 : 0.3 + Math.random() * 0.5 }
       p.mesh.setMatrixAt(p.q, this.propMatrix(p.it))
       p.mesh.instanceMatrix.needsUpdate = true
     }
@@ -2526,7 +2541,7 @@ export class World {
     for (const cell of this.propIdx.values()) {
       for (const p of cell) {
         const it = p.it
-        if (it.fallen || it.h < 1.5) continue
+        if (it.fallen || it.heavy || it.h < 1.5) continue
         it.windMed ??= 44 * (0.85 + 0.3 * Math.random())
         const P = normCdf(Math.log(gust / it.windMed) / 0.2)
         if (P <= (it.windP ?? 0)) continue
@@ -2543,7 +2558,9 @@ export class World {
   }
 
   propMatrix(it) {
-    _m.makeScale(it.w, it.h, it.d)
+    // a modelled prop is drawn at its own size (it.s), a built-in shape scaled to w × h × d
+    if (it.s != null) _m.makeScale(it.s, it.s, it.s)
+    else _m.makeScale(it.w, it.h, it.d)
     if (it.ry) _m.premultiply(_r.makeRotationY(it.ry))
     if (!it.fallen) return _m.setPosition(it.x, it.y, it.z)
     // rotate about where it stands on the ground

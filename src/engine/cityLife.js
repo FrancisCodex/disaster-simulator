@@ -19,6 +19,7 @@ import { fadeDepthMaterial, vehicleGeometry, vehicleMaterial, VEHICLE_TYPES, VEH
 import { KERB } from './roads.js'
 import { analyzeRoads, AVENUE, JUNCTION, STREET, END, BEND } from './roadNet.js'
 import { vehicleModelMaterial } from './quaternius.js'
+import { propModel, propMaterial } from './propModels.js'
 import { mmiFromPga } from './quakePhysics.js'
 import { TREE, POLE, RUBBLE, CARRIAGEWAY, bitAt } from './roadState.js'
 
@@ -81,6 +82,8 @@ function spillGeometry() {
 
 /** A traffic cone, 0.7 m: orange with a white band, on a square base. */
 function coneGeometry() {
+  const model = propModel('cone')
+  if (model) return model.geometry
   const tint = (g, hex) => {
     _c.set(hex)
     const n = g.attributes.position.count
@@ -99,6 +102,8 @@ function coneGeometry() {
 
 /** A road-closed sawhorse, 2.4 m wide, its long axis along x: red and white bars on grey legs. */
 function barrierGeometry() {
+  const model = propModel('barrier')
+  if (model) return model.geometry
   const tint = (g, hex) => {
     _c.set(hex)
     const n = g.attributes.position.count
@@ -129,7 +134,7 @@ export class CityLife {
   dispose() {
     for (const c of [...this.group.children]) {
       this.group.remove(c)
-      if (!c.userData.sharedGeometry) c.geometry?.dispose()
+      if (!c.userData.sharedGeometry && !c.geometry?.userData.model) c.geometry?.dispose()
       c.material?.dispose?.()
     }
   }
@@ -386,6 +391,27 @@ export class CityLife {
     this.buildFields()
   }
 
+  /**
+   * The street furniture models (propModels.js) have loaded after the streets
+   * were built: draw the lamps, signals, cones and barriers with them, keeping
+   * every pole where (and how) it stands.
+   */
+  usePropModels() {
+    const swap = (mesh, geo, mat) => {
+      if (!mesh || !geo) return
+      mesh.geometry = geo
+      if (mat) {
+        mesh.material.dispose()
+        mesh.material = mat
+      }
+    }
+    swap(this.lampPoles, propModel('streetlamp')?.geometry, propMaterial())
+    swap(this.lampHeads, propModel('streetlamp')?.lens)
+    swap(this.signalPoles, propModel('signal')?.geometry, propMaterial())
+    swap(this.cones, propModel('cone')?.geometry)
+    swap(this.barriers, propModel('barrier')?.geometry)
+  }
+
   // ------------------------------------------------------------ traffic signals
   /** 'G' | 'Y' | 'R' for traffic travelling in `dir` through intersection k. */
   signalState(k, dir) {
@@ -416,9 +442,11 @@ export class CityLife {
     }
     this.signals = heads
     const n = Math.max(1, heads.length)
+    // the Blender model (props.py) if it has loaded: the head faces +x, toward the traffic it controls
+    const model = propModel('signal')
     const pole = new THREE.CylinderGeometry(0.08, 0.1, 4.2, 6).translate(0, 2.1, 0)
     const box = new THREE.BoxGeometry(0.34, 1.0, 0.3).translate(0, 3.85, 0)
-    const poleMesh = new THREE.InstancedMesh(mergeGeometries([pole, box]), new THREE.MeshStandardMaterial({ color: 0x2b2d30, roughness: 0.5, metalness: 0.4 }), n)
+    const poleMesh = model ? new THREE.InstancedMesh(model.geometry, propMaterial(), n) : new THREE.InstancedMesh(mergeGeometries([pole, box]), new THREE.MeshStandardMaterial({ color: 0x2b2d30, roughness: 0.5, metalness: 0.4 }), n)
     const lampGeo = new THREE.CircleGeometry(0.11, 10)
     this.signalLamps = new THREE.InstancedMesh(lampGeo, new THREE.MeshBasicMaterial({ toneMapped: false }), n * 3)
     heads.forEach((s, q) => {
@@ -492,9 +520,11 @@ export class CityLife {
       }
     this.lamps = lamps
     const n = Math.max(1, lamps.length)
+    // the Blender model (props.py) if it has loaded: the arm reaches out over the road (+x), its lens lit apart
+    const model = propModel('streetlamp')
     const pole = new THREE.CylinderGeometry(0.09, 0.13, 7.5, 6).translate(0, 3.75, 0)
     const arm = new THREE.CylinderGeometry(0.05, 0.05, 1.8, 5).rotateZ(Math.PI / 2).translate(0.9, 7.4, 0)
-    const poleMesh = new THREE.InstancedMesh(mergeGeometries([pole, arm]), new THREE.MeshStandardMaterial({ color: 0x3c4046, roughness: 0.5, metalness: 0.6 }), n)
+    const poleMesh = model ? new THREE.InstancedMesh(model.geometry, propMaterial(), n) : new THREE.InstancedMesh(mergeGeometries([pole, arm]), new THREE.MeshStandardMaterial({ color: 0x3c4046, roughness: 0.5, metalness: 0.6 }), n)
     const headMat = new THREE.MeshStandardMaterial({ color: 0x777777, emissive: 0xffd9a0, emissiveIntensity: 0 })
     // a lamp whose instance colour is dimmed has lost power (or fallen): no glow
     headMat.onBeforeCompile = (sh) => {
@@ -504,7 +534,7 @@ export class CityLife {
       )
     }
     this.lampHeadMat = headMat
-    const heads = new THREE.InstancedMesh(new THREE.BoxGeometry(0.75, 0.14, 0.36).translate(1.75, 7.32, 0), headMat, n)
+    const heads = new THREE.InstancedMesh(model ? model.lens : new THREE.BoxGeometry(0.75, 0.14, 0.36).translate(1.75, 7.32, 0), headMat, n)
     const glowGeo = new THREE.BufferGeometry()
     const gp = new Float32Array(n * 3)
     const gc = new Float32Array(n * 3)

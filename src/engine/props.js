@@ -1,6 +1,9 @@
 // Street furniture for parks, squares and school grounds: fountains,
 // gazebos, benches, lamps, goals and hoops. Static, instanced, cheap.
+// Drawn with the Blender models (scripts/blender/props.py) once they have
+// loaded, and with simple boxes and cylinders until then.
 import * as THREE from 'three'
+import { propModel, propMaterial } from './propModels.js'
 import { CELL } from './config.js'
 import { idx, cellToWorld } from './cityGen.js'
 import { GROUND_PLAZA, GROUND_FIELD, GROUND_COURT } from './sites.js'
@@ -39,7 +42,20 @@ export function buildProps(city, groundAt) {
   const items = { box: [], cyl: [], cone: [] }
   const put = (g, x, y, z, w, h, d, c, ry = 0) => items[g].push({ x, y, z, w, h, d, c, ry })
   const onGround = (g, x, z, dy, w, h, d, c, ry = 0) => put(g, x, groundAt(x, z) + dy, z, w, h, d, c, ry)
+  /**
+   * A modelled prop, if its model has loaded: scaled by s, w × h × d its size
+   * (for what can knock it over). A heavy one (a fountain, a gazebo, a
+   * playground) is never blown over and only slumps when struck.
+   */
+  const model = (name, x, z, ry, s, w, h, d, heavy = false) => {
+    if (!propModel(name)) return false
+    ;(items[name] ??= []).push({ x, y: groundAt(x, z), z, ry, s, w: w * s, h: h * s, d: d * s, heavy })
+    return true
+  }
+  // which way a goal's net or a hoop's pole goes, outward from the pitch (sg = ±1 along its axis)
+  const outward = (alongX, sg) => (alongX ? (sg > 0 ? Math.PI : 0) : (sg * Math.PI) / 2)
   const bench = (x, z, ry) => {
+    if (model('bench', x, z, ry, 1, 1.8, 1, 0.6)) return
     const y = groundAt(x, z)
     const s = Math.sin(ry)
     const c = Math.cos(ry)
@@ -48,10 +64,12 @@ export function buildProps(city, groundAt) {
     put('box', x, y, z, 1.6, 0.42, 0.4, 0x3d3f43, ry)
   }
   const lamp = (x, z) => {
+    if (model('parklamp', x, z, 0, 1, 0.4, 4.8, 0.4)) return
     onGround('cyl', x, z, 0, 0.14, 4.2, 0.14, 0x30343a)
     onGround('box', x, z, 4.2, 0.5, 0.35, 0.5, 0xf2e3b5)
   }
   const fountain = (x, z, r) => {
+    if (model('fountain', x, z, 0, r / 4, 8, 3.6, 8, true)) return
     onGround('cyl', x, z, 0, 2 * r, 0.6, 2 * r, 0xc9c2b2)
     onGround('cyl', x, z, 0.05, 2 * r - 0.6, 0.6, 2 * r - 0.6, 0x5f8ea8)
     onGround('cyl', x, z, 0, 0.7, 2.2, 0.7, 0xc9c2b2)
@@ -59,6 +77,7 @@ export function buildProps(city, groundAt) {
     onGround('cone', x, z, 2.5, 0.5, 1.2, 0.5, 0xbfdcec)
   }
   const gazebo = (x, z, r) => {
+    if (model('gazebo', x, z, 0, r / 2.6, 6, 4.6, 6, true)) return
     for (let q = 0; q < 6; q++) {
       const a = (q / 6) * Math.PI * 2
       onGround('box', x + Math.cos(a) * r, z + Math.sin(a) * r, 0, 0.25, 2.8, 0.25, 0xe8e4da)
@@ -67,6 +86,7 @@ export function buildProps(city, groundAt) {
     onGround('cone', x, z, 2.8, 2 * r + 1.2, 1.8, 2 * r + 1.2, 0x5f7f78)
   }
   const playground = (x, z) => {
+    if (model('playground', x, z, 0, 1, 5, 3.4, 5, true)) return
     onGround('box', x - 2, z, 0, 0.15, 2.4, 0.15, 0xc9483a)
     onGround('box', x + 1, z, 0, 0.15, 2.4, 0.15, 0xc9483a)
     onGround('box', x - 0.5, z, 2.4, 3.2, 0.15, 0.15, 0xc9483a)
@@ -74,7 +94,8 @@ export function buildProps(city, groundAt) {
     onGround('cone', x, z + 3, 1.6, 2.4, 1.2, 2.4, 0xd39a2e)
     onGround('box', x + 1.8, z + 3, 0, 2.4, 0.9, 0.8, 0x4f8f4a)
   }
-  const goal = (x, z, alongX) => {
+  const goal = (x, z, alongX, sg) => {
+    if (model('goal', x, z, outward(alongX, sg), 1, 1.6, 2.44, 7.4)) return
     const hw = 3.6
     for (const s of [-1, 1]) onGround('box', x + (alongX ? 0 : s * hw), z + (alongX ? s * hw : 0), 0, 0.12, 2.4, 0.12, 0xf2f2ee)
     onGround('box', x, z, 2.4, alongX ? 0.12 : 2 * hw, 0.12, alongX ? 2 * hw : 0.12, 0xf2f2ee)
@@ -109,8 +130,8 @@ export function buildProps(city, groundAt) {
       const cx = R.x0 + R.w / 2
       const cz = R.z0 + R.d / 2
       const half = (alongX ? R.w : R.d) / 2 - 7
-      goal(cx + (alongX ? -half : 0), cz + (alongX ? 0 : -half), alongX)
-      goal(cx + (alongX ? half : 0), cz + (alongX ? 0 : half), alongX)
+      goal(cx + (alongX ? -half : 0), cz + (alongX ? 0 : -half), alongX, -1)
+      goal(cx + (alongX ? half : 0), cz + (alongX ? 0 : half), alongX, 1)
       // bleachers along one side
       const bx = alongX ? cx : R.x0 + 1.5
       const bz = alongX ? R.z0 + 1.5 : cz
@@ -127,6 +148,8 @@ export function buildProps(city, groundAt) {
         for (const sg of [-1, 1]) {
           const x = cx + (alongX ? sg * (R.w / 2 - 1.5) : 0)
           const z = cz + (alongX ? 0 : sg * (R.d / 2 - 1.5))
+          // the backboard faces into the court, its pole behind it
+          if (model('hoop', x, z, outward(alongX, sg), 1, 1.8, 4.1, 1.4)) continue
           onGround('cyl', x, z, 0, 0.15, 3.05, 0.15, 0x3d3f43)
           onGround('box', x, z, 3.05, alongX ? 0.1 : 1.8, 1.05, alongX ? 1.8 : 0.1, 0xf2f2ee)
         }
@@ -149,16 +172,19 @@ export function buildProps(city, groundAt) {
   // each instanced mesh with the parts it draws, so they can be knocked over later
   group.userData.parts = []
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.75 })
+  const modelMat = propMaterial()
   for (const g in items) {
     const list = items[g]
     if (!list.length) continue
-    const mesh = new THREE.InstancedMesh(GEOS[g](), mat, list.length)
+    const modelled = !GEOS[g]
+    const mesh = modelled ? new THREE.InstancedMesh(propModel(g).geometry, modelMat, list.length) : new THREE.InstancedMesh(GEOS[g](), mat, list.length)
     list.forEach((it, q) => {
-      _m.makeScale(it.w, it.h, it.d)
+      if (modelled) _m.makeScale(it.s, it.s, it.s)
+      else _m.makeScale(it.w, it.h, it.d)
       if (it.ry) _m.premultiply(_r.makeRotationY(it.ry))
       _m.setPosition(it.x, it.y, it.z)
       mesh.setMatrixAt(q, _m)
-      mesh.setColorAt(q, _c.set(it.c))
+      if (!modelled) mesh.setColorAt(q, _c.set(it.c))
     })
     mesh.castShadow = true
     mesh.receiveShadow = true
