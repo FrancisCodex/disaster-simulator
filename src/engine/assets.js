@@ -158,7 +158,7 @@ export function responderGeometry(type) {
 
 export const RESPONDER_LENGTH = { engine: 8.3, squad: 7.2, ambulance: 5.5, boat: 4.2 }
 /** Where the beacons sit on each responder (height, how far forward). */
-export const BEACON = { engine: [3.05, 3.2], squad: [2.95, 2.7], ambulance: [2.85, 1.6], boat: [1.3, 0.2] }
+export const BEACON = { engine: [3.35, 3.2], squad: [3.1, 2.7], ambulance: [3.0, 1.6], boat: [1.45, 0.2] }
 
 /** Per-instance opacity (attribute aFade, 0..1) so cars can fade in and out instead of shrinking. */
 export function addInstanceFade(m, sh) {

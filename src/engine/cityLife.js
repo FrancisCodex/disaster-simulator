@@ -15,7 +15,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { GRID, CELL, CELL_RIVER, CELL_POND, CELL_PARK } from './config.js'
 import { idx, cellToWorld } from './cityGen.js'
 import { clamp, Rng } from './math.js'
-import { fadeDepthMaterial, vehicleGeometry, vehicleMaterial, VEHICLE_TYPES, VEHICLE_LENGTH, personGeometry, personMaterial } from './assets.js'
+import { fadeDepthMaterial, vehicleGeometry, vehicleMaterial, VEHICLE_TYPES, VEHICLE_LENGTH, personGeometry, personMaterial, responderGeometry, RESPONDER_LENGTH, BEACON } from './assets.js'
 import { KERB } from './roads.js'
 import { analyzeRoads, AVENUE, JUNCTION, STREET, END, BEND } from './roadNet.js'
 import { vehicleModelMaterial } from './quaternius.js'
@@ -45,6 +45,13 @@ const _a = new THREE.Vector3()
 const HALF = (GRID * CELL) / 2
 const LANE = 1.4 // lane centre on a two-way street (2.8 m lanes between the kerbs)
 const WALK = 4.1 // sidewalk path offset from the road centre line
+const RESPONDERS = ['engine', 'squad', 'ambulance', 'boat']
+/** Beacon colours: a pair flashing in turn. */
+const BEACON_COL = { engine: [[3, 0.25, 0.15], [2.6, 2.5, 2.3]], squad: [[3, 0.25, 0.15], [2.6, 2.5, 2.3]], ambulance: [[3, 0.25, 0.15], [0.35, 0.8, 3]], boat: [[0.35, 0.8, 3], [0.35, 0.8, 3]] }
+/** A parked unit's centre from the middle of the street (m): at the kerb, half on the sidewalk, clear of the traffic lane. */
+const PARK_OFF = 3.6
+/** Ordinary cars this close (m) to an emergency vehicle on the move pull over and stop. */
+const YIELD_R = 20
 
 function lightsMaterial() {
   return new THREE.ShaderMaterial({
@@ -149,6 +156,13 @@ export class CityLife {
     this.stretchOf = new Int32Array(N * N).fill(-1)
     this.stretchGen = 0
     this.stretchKey = ''
+    // response units (phase 4): drawn where the simulation's Operations says they are
+    this.respSource = null // () => { ops, t } or null (attachResponders)
+    this.respView = null // a replay frame's units, or null for the live ones
+    this.respPoses = []
+    this.respMoving = []
+    this.beacons = null
+    for (const t of RESPONDERS) this[`resp_${t}`] = null
     this.seen = new Uint8Array(N * N) // cells whose closure the picture has caught up with
     this.local = new Uint8Array(N * N) // closed by the picture alone: big debris pieces at rest on the road
     this.heat = new Uint8Array(N * N) // too hot to pass beside a fire
@@ -1269,6 +1283,8 @@ export class CityLife {
       a.push(p)
     }
     this.updateSignals(dt)
+    this.depthAt = ctx.depthAt ?? null
+    this.updateResponders(ctx.night ?? 0)
     // repaint the pools of light on the ground once lamps have gone dark or fallen (not every frame)
     if (this.lampMapDirty && this.time - (this.lampMapT ?? -9) > 1) {
       this.lampMapDirty = false
@@ -1410,7 +1426,10 @@ export class CityLife {
         // a moving car's suspension hides about one intensity unit (MMI VII: "noticed by persons driving")
         c.fear = Math.max(c.fear - dt * 0.01, Math.min(1, fearOfShaking(here * 0.5) * c.trait))
         c.halt = c.fear > 0.45 || here > 0.25 || (c.halt && c.fear > 0.3)
-        if (c.halt) desired = 0
+        // an emergency vehicle coming through: pull over and let it pass
+        if (this.yieldTo(c)) c.yieldT = this.time + 2.5
+        const yielding = c.yieldT > this.time
+        if (c.halt || yielding) desired = 0
         else if (c.fear > 0.15 || here > 0.02) desired = c.max * 0.5
         else if (ctx.quake && ctx.quakeT > 0) desired = c.max * 0.6 // cracked roads, debris, signals out
         // most drivers stay with their cars; they get out and run when something collapses right beside them, or in sheer terror
@@ -1505,7 +1524,8 @@ export class CityLife {
         if (c.exiting) c.fade = Math.min(c.fade ?? 1, clamp((1 - c.t) / 0.7, 0, 1))
         const pt = this.pathPoint(c.path, Math.min(1, c.t))
         // pulling over: ease toward the kerb while stopped, back out when moving off
-        c.pull += ((c.halt ? 1 : 0) - c.pull) * Math.min(1, dt * (c.speed > 0.5 || !c.halt ? 1.6 : 0.8))
+        const over = c.halt || c.yieldT > this.time
+        c.pull += ((over ? 1 : 0) - c.pull) * Math.min(1, dt * (c.speed > 0.5 || !over ? 1.6 : 0.8))
         const [px, pz] = right(c.dir)
         const kerb = c.path.turn || inter[c.k] ? 0 : c.pull * 1.2
         c.x = pt.x + px * kerb
@@ -1583,6 +1603,209 @@ export class CityLife {
     for (const m of touched) m.instanceColor.needsUpdate = true
     for (const m of fading) m.userData.fade.needsUpdate = true
     this.carLights.geometry.attributes.position.needsUpdate = true
+  }
+
+  // ------------------------------------------------------------ response units
+  /** Where to find the response: source() → { ops (Operations), t (simulation seconds) } or null. */
+  attachResponders(source) {
+    this.respSource = source
+  }
+
+  /** Show a replay frame's units (respondersFrame), or the live ones (null). */
+  showResponders(frame) {
+    if (!frame) {
+      this.respView = null
+      return
+    }
+    const out = []
+    for (let q = 0; q + 5 < frame.length + 1; q += 6) out.push({ type: RESPONDERS[frame[q]], x: frame[q + 1], z: frame[q + 2], yaw: frame[q + 3], moving: frame[q + 4] > 0, lights: frame[q + 5] > 0, id: q })
+    this.respView = out
+  }
+
+  /** The units on the map now, compactly, for the replay: per unit type, x, z, yaw, moving, lights. */
+  respondersFrame() {
+    const P = this.respPoses
+    const f = new Float32Array(P.length * 6)
+    P.forEach((p, q) => f.set([RESPONDERS.indexOf(p.type), p.x, p.z, p.yaw, p.moving ? 1 : 0, p.lights ? 1 : 0], q * 6))
+    return f
+  }
+
+  /** Is an emergency vehicle with its lights on coming past car c? */
+  yieldTo(c) {
+    for (const r of this.respMoving) if (Math.abs(r.x - c.x) < YIELD_R && Math.abs(r.z - c.z) < YIELD_R) return true
+    return false
+  }
+
+  /**
+   * Every unit out of its base, as { type, x, z, yaw, moving, lights }: on the
+   * move along its route on the simulation's clock (keeping to the right-hand
+   * lane), or parked at the kerb beside the building it is working at.
+   * Units waiting in their base, lost, or still outside the district aren't drawn.
+   */
+  responderPoses() {
+    const src = this.respSource?.()
+    if (!src?.ops) return []
+    const { ops, t } = src
+    const out = []
+    const parked = new Map()
+    for (const u of ops.units) {
+      if (u.lost || u.state === 'idle' || u.state === 'outside' || u.state === 'lost') continue
+      const lights = u.state !== 'return'
+      const R = u.route
+      let k = u.cell
+      if (R && R.cells.length > 1) {
+        const n = R.cells.length
+        if (t >= R.times[0] && t < R.times[n - 1]) {
+          const p = this.routePose(R, t)
+          out.push({ type: u.type, ...p, moving: true, lights, id: u.id })
+          continue
+        }
+        // waiting to leave, or walking the last stretch: parked at that end of the route
+        k = t < R.times[0] ? R.cells[0] : ops.parkCell ? ops.parkCell(R) : R.cells[n - 1]
+      } else if (u.state === 'return' || u.state === 'enroute' || u.state === 'transport') {
+        if (!R) continue
+        k = R.cells[0]
+      }
+      if (k < 0) continue
+      const b = u.target ?? u.job?.b ?? u.home
+      const p = this.parkPose(k, b, u.type, parked)
+      out.push({ type: u.type, ...p, moving: false, lights, id: u.id })
+    }
+    return out
+  }
+
+  /** Position and heading at time t along a unit's timed route, on the right-hand lane, cutting corners as a driver would. */
+  routePose(R, t) {
+    const C = R.cells
+    const T = R.times
+    let i = 0
+    while (i + 2 < C.length && T[i + 1] <= t) i++
+    const f = clamp((t - T[i]) / Math.max(1e-6, T[i + 1] - T[i]), 0, 1)
+    const cen = (k) => [cellToWorld(k % GRID), cellToWorld((k - (k % GRID)) / GRID)]
+    const lane = this.net.kind[C[i]] === AVENUE ? 2.4 : LANE
+    // the point where the route crosses from cell a to cell b, on its lane
+    const edge = (a, b) => {
+      const [ax, az] = cen(a)
+      const [bx, bz] = cen(b)
+      const d = dirOf(bx - ax, bz - az)
+      const [rx, rz] = right(d)
+      return [(ax + bx) / 2 + rx * lane, (az + bz) / 2 + rz * lane]
+    }
+    // the point at a cell's middle: halfway between the edges either side of it
+    const mid = (q) => {
+      if (q <= 0 || q >= C.length - 1) {
+        const a = q <= 0 ? C[0] : C[C.length - 2]
+        const b = q <= 0 ? C[1] : C[C.length - 1]
+        const [ax, az] = cen(a)
+        const [bx, bz] = cen(b)
+        const [rx, rz] = right(dirOf(bx - ax, bz - az))
+        const [cx, cz] = cen(C[q <= 0 ? 0 : C.length - 1])
+        return [cx + rx * lane, cz + rz * lane]
+      }
+      const e0 = edge(C[q - 1], C[q])
+      const e1 = edge(C[q], C[q + 1])
+      return [(e0[0] + e1[0]) / 2, (e0[1] + e1[1]) / 2]
+    }
+    const E = edge(C[i], C[i + 1])
+    const [a, b, g] = f < 0.5 ? [mid(i), E, f * 2] : [E, mid(i + 1), f * 2 - 1]
+    const x = a[0] + (b[0] - a[0]) * g
+    const z = a[1] + (b[1] - a[1]) * g
+    const k = this.cellOf(x, z)
+    return { x, z, y: this.surfaceAt(k, x, z), yaw: Math.atan2(-(b[1] - a[1]), b[0] - a[0]) }
+  }
+
+  /** Parked at the kerb of cell k on building b's side, lined up behind any unit already there. */
+  parkPose(k, b, type, parked) {
+    const cx = cellToWorld(k % GRID)
+    const cz = cellToWorld((k - (k % GRID)) / GRID)
+    let sx = 0
+    let sz = 0
+    if (b) {
+      const vx = b.cx - cx
+      const vz = b.cz - cz
+      if (Math.abs(vx) > Math.abs(vz)) sx = Math.sign(vx) || 1
+      else sz = Math.sign(vz) || 1
+    } else sz = 1
+    const ax = -sz // along the kerb
+    const az = sx
+    const key = k * 4 + dirOf(sx, sz)
+    const n = parked.get(key) ?? 0
+    parked.set(key, n + 1)
+    const L = RESPONDER_LENGTH[type] + 0.8
+    const along = n === 0 ? 0 : (n % 2 ? 1 : -1) * Math.ceil(n / 2) * L
+    const x = cx + sx * PARK_OFF + ax * along
+    const z = cz + sz * PARK_OFF + az * along
+    return { x, z, y: this.surfaceAt(this.cellOf(x, z), x, z), yaw: Math.atan2(-az, ax) }
+  }
+
+  /** The road, or the water over it (for a boat). */
+  surfaceAt(k, x, z) {
+    const g = this.heightAt(k, x, z)
+    const d = this.depthAt ? this.depthAt(k) : 0
+    return d > 0.3 ? this.world.groundAt(x, z) + d : g
+  }
+
+  /** Draw the units and flash their beacons. */
+  updateResponders(night) {
+    const poses = this.respView ?? this.responderPoses()
+    this.respPoses = poses
+    this.respMoving = poses.filter((p) => p.moving && p.lights)
+    for (const type of RESPONDERS) {
+      const spots = []
+      for (const p of poses) if (p.type === type) spots.push({ x: p.x, y: p.y ?? this.surfaceAt(this.cellOf(p.x, p.z), p.x, p.z), z: p.z, yaw: p.yaw, color: '#ffffff' })
+      const name = `resp_${type}`
+      if (!spots.length && !this[name]) continue
+      this.placeInstances(name, (cap) => this.responderMesh(type, cap), spots)
+    }
+    // beacons: two lamps per unit, flashing in turn, seen by day and by night
+    const n = poses.length * 2
+    if (!this.beacons || this.beacons.userData.cap < n) {
+      if (this.beacons) {
+        this.group.remove(this.beacons)
+        this.beacons.geometry.dispose()
+      }
+      const cap = Math.max(32, 2 ** Math.ceil(Math.log2(n + 1)))
+      const g = new THREE.BufferGeometry()
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage))
+      g.setAttribute('aCol', new THREE.BufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage))
+      g.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(cap).fill(4.2), 1))
+      this.beacons = new THREE.Points(g, lightsMaterial())
+      this.beacons.frustumCulled = false
+      this.beacons.userData.cap = cap
+      this.group.add(this.beacons)
+    }
+    const pos = this.beacons.geometry.attributes.position
+    const col = this.beacons.geometry.attributes.aCol
+    poses.forEach((p, q) => {
+      const [h0, fwd] = BEACON[p.type]
+      const h = this.beaconH?.[p.type] ?? h0
+      const fx = Math.cos(p.yaw)
+      const fz = -Math.sin(p.yaw)
+      const y = (p.y ?? this.surfaceAt(this.cellOf(p.x, p.z), p.x, p.z)) + h
+      const on = Math.sin(this.time * 13 + (p.id ?? q) * 1.7) > 0
+      for (const side of [0, 1]) {
+        const lat = side ? 0.55 : -0.55
+        const lit = p.lights && on === !!side
+        pos.setXYZ(q * 2 + side, p.x + fx * fwd - fz * lat, lit ? y : -100, p.z + fz * fwd + fx * lat)
+        col.setXYZ(q * 2 + side, ...BEACON_COL[p.type][side])
+      }
+    })
+    for (let q = n; q < this.beacons.userData.cap; q++) pos.setXYZ(q, 0, -100, 0)
+    pos.needsUpdate = true
+    col.needsUpdate = true
+    this.beacons.material.uniforms.uNight.value = Math.max(0.75, night)
+  }
+
+  responderMesh(type, cap) {
+    const km = type === 'ambulance' ? this.models?.cars?.ambulance : null
+    const geo = km ? km.geometry.clone() : responderGeometry(type)
+    geo.setAttribute('aFade', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count).fill(1), 1))
+    // the beacons sit just above the roof of whichever model is used
+    geo.computeBoundingBox()
+    ;(this.beaconH ??= {})[type] = geo.boundingBox.max.y + 0.2
+    const mat = km ? vehicleModelMaterial(this.world.envTexture) : vehicleMaterial(this.world.envTexture)
+    this.world.trackEnv?.(mat)
+    return new THREE.InstancedMesh(geo, mat, cap)
   }
 
   /** Distance to the nearest vehicle in our path (bumper to bumper), and which one. */

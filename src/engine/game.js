@@ -1328,6 +1328,11 @@ export class Game {
     }
     // the street traffic follows the streets the simulation closes
     this.world.life.attachRoads((this.run ?? this.quake).roads)
+    // the response units, where the live simulation (not the shadow run) has them
+    this.world.life.attachResponders(() => {
+      const ops = (this.run ?? this.quake)?.ops
+      return ops ? { ops, t: this.simTime } : null
+    })
     // people on the streets and in cars are part of the population too
     this.world.life.buildFields()
     this.world.life.stats = { pedDead: 0, carDead: 0, carsCrushed: 0, swept: 0 }
