@@ -79,7 +79,8 @@ export class Operations {
   /** A unit of `type` based at building `home` (a station or hospital; null for crews from outside, at the edge). */
   addUnit(type, home, { aid = false, rate = 1 } = {}) {
     const u = { id: this.units.length, type, home, aid, rate, state: aid ? 'outside' : 'idle', job: null, cell: -1, route: null, load: 0, dest: null, until: 0, lost: false }
-    if (home) u.cell = this.router.doorCells(MODE[type], home)[0] ?? this.router.doorCells('road', home)[0] ?? -1
+    // at its base's door: an open one if there is one (a base boxed in by rubble keeps its units in)
+    if (home) u.cell = this.router.doorCells(MODE[type], home)[0] ?? this.router.doorCells('road', home)[0] ?? this.router.streetDoors(home)[0] ?? -1
     this.units.push(u)
     if (aid) this.stats.aid++
     return u
@@ -120,7 +121,7 @@ export class Operations {
   /** Unit u has a new base (boats moved to a shelter before the flood): it goes there when it has nothing else to do. */
   rehome(u, b) {
     u.home = b
-    u.homeCell = this.router.doorCells(MODE[u.type], b)[0] ?? this.router.doorCells('road', b)[0] ?? u.cell
+    u.homeCell = this.router.doorCells(MODE[u.type], b)[0] ?? this.router.doorCells('road', b)[0] ?? this.router.streetDoors(b)[0] ?? u.cell
     if (u.state === 'idle' && !this.go(u, b, this.time, 'return')) u.cell = u.homeCell
   }
 
@@ -186,7 +187,8 @@ export class Operations {
   routeTo(u, f, t, depart = t) {
     const R = this.router
     let c = u.cell
-    if (u.state === 'outside' || c < 0) {
+    if (u.state !== 'outside' && c < 0) return null
+    if (u.state === 'outside') {
       let best = Infinity
       c = -1
       for (const e of R.openEdges(f.mode === 'crew' ? 'road' : f.mode))

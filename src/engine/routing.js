@@ -180,6 +180,9 @@ export class Router {
     const speedOf = (k) => (sp[k] >= 0 ? sp[k] : (sp[k] = this.speed(mode, k)))
     const H = this.heap
     H.n = 0
+    // a crew climbs rubble only on the last stretch to the job: worked out from
+    // the job outward, no step from an open street back onto a closed one
+    const closed = mode === 'crew' ? this.roads.closed : null
     for (const k of sources) {
       if (!speedOf(k) || time[k] === 0) continue
       time[k] = 0
@@ -199,6 +202,7 @@ export class Router {
         const nk = idx(ii, jj)
         const s1 = speedOf(nk)
         if (!s1) continue
+        if (closed && !closed[k] && closed[nk]) continue
         // half a cell at each cell's own speed
         const nt = t + 0.5 * CELL * (1 / s0 + 1 / s1)
         if (nt < time[nk]) {
@@ -214,6 +218,21 @@ export class Router {
       this.cache.set(ck, f)
     }
     return f
+  }
+
+  /** The street cells at building b's doors, open or not (the first ring of its lot that has any street). */
+  streetDoors(b) {
+    for (let r = 1; r <= LOT_DEPTH; r++) {
+      const out = []
+      for (let j = b.y - r; j <= b.y + b.d - 1 + r; j++)
+        for (let i = b.x - r; i <= b.x + b.w - 1 + r; i++) {
+          if (i < 0 || j < 0 || i >= GRID || j >= GRID) continue
+          if (i > b.x - r && i < b.x + b.w - 1 + r && j > b.y - r && j < b.y + b.d - 1 + r) continue
+          if (this.roads.road[idx(i, j)]) out.push(idx(i, j))
+        }
+      if (out.length) return out
+    }
+    return []
   }
 
   /**

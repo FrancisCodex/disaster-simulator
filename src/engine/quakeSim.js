@@ -1016,8 +1016,8 @@ export class QuakeSim {
         const big = b.floors >= 6 || s.fireI > 0.6
         out.push({ key: `fire:${b.id}`, kind: 'fire', b, need: { engine: big ? 2 : 1 }, priority: priority({ lives: s.present + s.trapped, spread: s.fireI, value: b.value }) })
       }
-      // engine crews help dig people out when there is no fire for them to fight
-      if (s.trapped >= 0.5 && !s.burning) out.push({ key: `rescue:${b.id}`, kind: 'rescue', b, need: s.trapped >= 2 ? { squad: 1, engine: 1 } : { squad: 1 }, priority: priority({ lives: s.trapped }), rank: { engine: -100 + Math.min(s.trapped, 50) } })
+      // a big collapse takes several squads; engine crews help dig people out when there is no fire for them to fight
+      if (s.trapped >= 0.5 && !s.burning) out.push({ key: `rescue:${b.id}`, kind: 'rescue', b, need: { squad: Math.min(4, Math.ceil(s.trapped / 8)), ...(s.trapped >= 2 ? { engine: Math.min(3, Math.ceil(s.trapped / 10)) } : {}) }, priority: priority({ lives: s.trapped }), rank: { engine: -100 + Math.min(s.trapped, 50) } })
       if (s.waitCrit >= 0.5) out.push({ key: `casualty:${b.id}`, kind: 'casualty', b, need: { ambulance: Math.min(3, Math.ceil(s.waitCrit / 2)) }, priority: priority({ lives: s.waitCrit }) - 500 })
     }
     return out
