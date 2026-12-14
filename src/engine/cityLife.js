@@ -221,7 +221,12 @@ export class CityLife {
     this.cars = []
     const K = this.models
     // detailed vehicles (Quaternius)
-    const mix = K
+    const mix = K?.cars.jeepney
+      ? // the Blender set (cars.py): jeepneys and pickups, as on Philippine streets
+        city.type === 'rural'
+        ? { sedan: 0.2, hatch: 0.14, suv: 0.18, pickup: 0.18, van: 0.1, jeepney: 0.12, truck: 0.05, police: 0.03 }
+        : { sedan: 0.22, hatch: 0.15, suv: 0.13, pickup: 0.07, van: 0.08, taxi: city.type === 'megacity' ? 0.1 : 0.07, jeepney: city.type === 'megacity' ? 0.12 : 0.1, bus: 0.05, truck: 0.05, police: 0.03 }
+      : K
       ? city.type === 'rural'
         ? { sedan: 0.32, hatch: 0.24, suv: 0.3, sports: 0.06, police: 0.04, ambulance: 0.02, schoolbus: 0.02 }
         : { sedan: 0.26, hatch: 0.2, suv: 0.18, sports: 0.05, sports2: 0.04, taxi: city.type === 'megacity' ? 0.12 : 0.07, police: 0.03, ambulance: 0.02, bus: 0.05, schoolbus: 0.02 }
@@ -244,7 +249,7 @@ export class CityLife {
         type = t
         break
       }
-      const heavy = /bus|truck|garbage|fire|delivery/.test(type)
+      const heavy = /bus|truck|jeepney|garbage|fire|delivery/.test(type)
       this.cars.push({
         k,
         dir: dirs[Math.floor(rng() * dirs.length)],
@@ -261,7 +266,7 @@ export class CityLife {
         yaw: 0,
         state: 'drive',
         id: n,
-        occupants: type === 'bus' ? 12 + Math.floor(rng() * 20) : 1 + Math.floor(rng() * 2),
+        occupants: type === 'bus' ? 12 + Math.floor(rng() * 20) : type === 'jeepney' ? 6 + Math.floor(rng() * 12) : 1 + Math.floor(rng() * 2),
         fear: 0,
         trait: 0.5 + rng() ** 1.6 * 0.9, // how easily this driver is frightened (most are steady)
         pull: 0,
@@ -1364,7 +1369,7 @@ export class CityLife {
     c.state = 'abandoned'
     c.halt = true
     const [rx, rz] = right(c.dir)
-    let n = Math.min(c.occupants, c.type === 'bus' || c.type === 'schoolbus' ? 6 : 3)
+    let n = Math.min(c.occupants, c.type === 'bus' || c.type === 'schoolbus' || c.type === 'jeepney' ? 6 : 3)
     for (const p of this.peds) {
       if (n <= 0) break
       if (p.mode !== 'reserve') continue

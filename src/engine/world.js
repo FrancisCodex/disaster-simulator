@@ -18,6 +18,7 @@ import { CityLife } from './cityLife.js'
 import { buildRoadMeshes } from './roads.js'
 import { Subsurface } from './subsurface.js'
 import { loadModels } from './quaternius.js'
+import { loadCarModels } from './carModels.js'
 import { loadResponderModels } from './responderModels.js'
 import { Wreckage } from './wreckage.js'
 import { buildingPeriod } from './quakeSim.js'
@@ -157,12 +158,15 @@ export class World {
     this.impactAcc = new Map()
     this.facadeKills = new Map() // building id → people in the street killed by its facade
     this.subsurface = new Subsurface(this)
-    // CC0 Quaternius vehicles stream in; built-in ones are used until then
-    loadModels().then((m) => {
-      if (!m) return
-      this.life.models = m
-      this.onAssetsLoaded?.()
-    })
+    // the traffic modelled in Blender (scripts/blender/cars.py) streams in, or else the
+    // CC0 Quaternius vehicles; built-in ones are used until then
+    loadCarModels()
+      .then((m) => m ?? loadModels())
+      .then((m) => {
+        if (!m) return
+        this.life.models = m
+        this.onAssetsLoaded?.()
+      })
     // the emergency vehicles modelled in Blender (scripts/blender/responders.py)
     loadResponderModels().then((m) => this.life.setResponderModels(m))
     // the district is always shown as a cut-away block; the generated landscape
