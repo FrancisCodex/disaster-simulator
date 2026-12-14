@@ -15,7 +15,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { GRID, CELL, CELL_RIVER, CELL_POND, CELL_PARK } from './config.js'
 import { idx, cellToWorld } from './cityGen.js'
 import { clamp, Rng } from './math.js'
-import { fadeDepthMaterial, vehicleGeometry, vehicleMaterial, VEHICLE_TYPES, VEHICLE_LENGTH, personGeometry, personMaterial, responderGeometry, RESPONDER_LENGTH, BEACON } from './assets.js'
+import { fadeDepthMaterial, vehicleGeometry, vehicleMaterial, VEHICLE_TYPES, VEHICLE_LENGTH, personGeometry, personMaterial, responderGeometry, BEACON } from './assets.js'
 import { KERB } from './roads.js'
 import { analyzeRoads, AVENUE, JUNCTION, STREET, END, BEND } from './roadNet.js'
 import { vehicleModelMaterial } from './quaternius.js'
@@ -52,6 +52,10 @@ const BEACON_COL = { engine: [[3, 0.25, 0.15], [2.6, 2.5, 2.3]], squad: [[3, 0.2
 const PARK_OFF = 3.6
 /** Ordinary cars this close (m) to an emergency vehicle on the move pull over and stop. */
 const YIELD_R = 20
+/** How a unit drives (m/s, m/s²): a little quicker than the traffic, braking for corners. */
+const RESP_CRUISE = 14
+const RESP_ACCEL = 2.5
+const RESP_BRAKE = 3.5
 
 function lightsMaterial() {
   return new THREE.ShaderMaterial({
@@ -161,6 +165,7 @@ export class CityLife {
     this.respView = null // a replay frame's units, or null for the live ones
     this.respPoses = []
     this.respMoving = []
+    this.respDrive = new Map()
     this.beacons = null
     for (const t of RESPONDERS) this[`resp_${t}`] = null
     this.seen = new Uint8Array(N * N) // cells whose closure the picture has caught up with
@@ -1236,9 +1241,21 @@ export class CityLife {
    *        quake, quakeT (s since main shock), flood, warned,
    *        depthAt(k), flowAt(i,j) → [vx,vz], night (0..1) }
    */
+  /**
+   * ctx.pace speeds up everything moving in the streets with the simulation
+   * (2x at its slowest speed to 6x at its fastest), in steps of at most 0.05 s.
+   */
   update(dt, ctx) {
     if (!this.cars) return
-    dt = Math.min(dt, 0.05)
+    let left = Math.min(dt, 0.05) * (ctx.pace ?? 1)
+    while (left > 1e-4) {
+      const h = Math.min(0.05, left)
+      this.step(h, ctx)
+      left -= h
+    }
+  }
+
+  step(dt, ctx) {
     this.time += dt
     // surface PGA (g) being felt right now in cell k
     this.felt = ctx.field ? (k) => ctx.field[k] * ctx.frac : () => 0
@@ -1284,7 +1301,7 @@ export class CityLife {
     }
     this.updateSignals(dt)
     this.depthAt = ctx.depthAt ?? null
-    this.updateResponders(ctx.night ?? 0)
+    this.updateResponders(ctx.night ?? 0, dt)
     // repaint the pools of light on the ground once lamps have gone dark or fallen (not every frame)
     if (this.lampMapDirty && this.time - (this.lampMapT ?? -9) > 1) {
       this.lampMapDirty = false
@@ -1637,105 +1654,255 @@ export class CityLife {
   }
 
   /**
-   * Every unit out of its base, as { type, x, z, yaw, moving, lights }: on the
-   * move along its route on the simulation's clock (keeping to the right-hand
-   * lane), or parked at the kerb beside the building it is working at.
-   * Units waiting in their base, lost, or still outside the district aren't drawn.
+   * Every unit out of its base, as { type, x, z, yaw, moving, lights }.
+   * The simulation runs far faster than the traffic, so a unit isn't drawn
+   * where the simulation's clock puts it. Each drawn vehicle drives itself
+   * like a car (accelerating, braking for corners) at the traffic's pace,
+   * from wherever it is to wherever the simulation's unit is heading now,
+   * along the simulation's own routing; it parks at the kerb when it gets
+   * there. It never jumps: at the fastest speeds it trails behind its unit,
+   * turning for the next place before it reaches the last.
+   * Units waiting in their base, lost, or outside the district aren't drawn.
    */
-  responderPoses() {
+  responderPoses(dt) {
     const src = this.respSource?.()
-    if (!src?.ops) return []
+    const drive = (this.respDrive ??= new Map())
+    if (!src?.ops) {
+      drive.clear()
+      return []
+    }
     const { ops, t } = src
     const out = []
-    const parked = new Map()
+    // kerb spots keep their unit while it's parked there
+    const parked = new Set()
+    for (const V of drive.values()) if (V.slot && (!V.path || V.toSpot)) parked.add(V.slot.key)
+    const park = (V, k, b, type) => {
+      if (V.slot && V.slot.k === k) return V.slot
+      if (V.slot) parked.delete(V.slot.key)
+      V.slot = this.slotPose(k, b, type, parked)
+      if (V.slot) V.slot.k = k
+      return V.slot
+    }
+    const version = ops.roads?.version ?? 0
     for (const u of ops.units) {
-      if (u.lost || u.state === 'idle' || u.state === 'outside' || u.state === 'lost') continue
-      const lights = u.state !== 'return'
+      let V = drive.get(u.id)
+      if (u.lost || u.state === 'lost' || u.state === 'outside') {
+        drive.delete(u.id)
+        continue
+      }
       const R = u.route
-      let k = u.cell
-      if (R && R.cells.length > 1) {
-        const n = R.cells.length
-        if (t >= R.times[0] && t < R.times[n - 1]) {
-          const p = this.routePose(R, t)
+      const lights = u.state !== 'return' && u.state !== 'idle'
+      if (!V) {
+        // not on the map yet: it comes out of its base (or in from the edge of the district) when the simulation sends it
+        if (u.state === 'idle' || !R || R.cells.length < 2) {
+          if (u.state === 'idle') continue
+          drive.set(u.id, (V = { cell: u.cell, path: null, s: 0, v: 0, goal: null }))
+        } else drive.set(u.id, (V = { cell: R.cells[0], path: null, s: 0, v: 0, goal: null }))
+      }
+      // waiting to turn out: parked at its base
+      if (!V.path && R && t < R.times[0] && V.cell === R.cells[0]) {
+        const p = park(V, V.cell, u.home, u.type)
+        if (p) {
+          out.push({ type: u.type, ...p, moving: false, lights, id: u.id })
+          V.x = p.x
+          V.z = p.z
+        }
+        continue
+      }
+      // where it's heading now, and the way there from where it is
+      const dest = u.state === 'idle' ? u.home : (u.target ?? u.home)
+      const fieldState = u.state === 'idle' ? 'return' : u.state === 'return' ? 'return' : u.state === 'enroute' ? 'enroute' : 'transport'
+      const goal = `${dest?.id ?? -1}:${fieldState}:${version}`
+      if (goal !== V.goal && dest) {
+        V.goal = goal
+        const here = V.path ? this.cellOf(V.x, V.z) : V.cell
+        const f = ops.fieldFor(u.type, dest, fieldState)
+        const from = f.time[here] < Infinity ? here : f.time[V.cell] < Infinity ? V.cell : -1
+        const cells = []
+        for (let k = from; k >= 0 && cells.length < GRID * GRID; k = f.from[k]) {
+          // a crew that walks in over rubble leaves its vehicle where the rubble starts
+          if (fieldState === 'enroute' && cells.length && ops.roads?.closed[k]) break
+          cells.push(k)
+        }
+        if (cells.length > 1) {
+          // from exactly where it is (parked at the kerb, or partway along its last path)
+          V.path = this.routePath(cells, V.x != null ? [V.x, V.z] : null)
+          if (V.slot) parked.delete(V.slot.key)
+          V.slot = null
+          V.toSpot = false
+          V.s = 0
+          V.v = Math.min(V.v, 5)
+        } else if (cells.length === 1) {
+          // already there: on the move, it pulls in to the kerb once it stops
+          if (V.path) V.path.end = cells[0]
+          else V.cell = cells[0]
+        }
+        // no way from here (the street just closed behind it): it carries on as it was
+      }
+      if (V.path) {
+        const p = this.drivePath(V, V.path, dt)
+        V.x = p.x
+        V.z = p.z
+        if (V.s >= V.path.len - 0.01) {
+          const C = V.path.end
+          V.cell = C != null ? C : this.cellOf(p.x, p.z)
+          V.path = null
+          V.v = 0
+          // then into its spot at the kerb, if that's further along the street
+          const home = u.state === 'idle' || u.state === 'return'
+          const spot = home ? null : park(V, V.cell, dest, u.type)
+          if (spot && !V.toSpot && Math.hypot(spot.x - p.x, spot.z - p.z) > 1.5) {
+            const pts = [[p.x, p.z], [spot.x, spot.z]]
+            const len = Math.hypot(spot.x - p.x, spot.z - p.z)
+            V.path = { pts, cum: [0, len], lim: [0, 0], len, end: V.cell }
+            V.s = 0
+            V.toSpot = true
+            out.push({ type: u.type, ...p, moving: true, lights, id: u.id })
+            continue
+          }
+          V.toSpot = false
+        } else {
           out.push({ type: u.type, ...p, moving: true, lights, id: u.id })
           continue
         }
-        // waiting to leave, or walking the last stretch: parked at that end of the route
-        k = t < R.times[0] ? R.cells[0] : ops.parkCell ? ops.parkCell(R) : R.cells[n - 1]
-      } else if (u.state === 'return' || u.state === 'enroute' || u.state === 'transport') {
-        if (!R) continue
-        k = R.cells[0]
       }
-      if (k < 0) continue
-      const b = u.target ?? u.job?.b ?? u.home
-      const p = this.parkPose(k, b, u.type, parked)
-      out.push({ type: u.type, ...p, moving: false, lights, id: u.id })
+      // arrived: home again (gone in), or parked at the kerb where it's working
+      if (u.state === 'idle' || u.state === 'return') {
+        if (u.state === 'idle') drive.delete(u.id)
+        continue
+      }
+      const p = park(V, V.cell, dest, u.type)
+      if (p) {
+        out.push({ type: u.type, ...p, moving: false, lights, id: u.id })
+        V.x = p.x
+        V.z = p.z
+      }
     }
     return out
   }
 
-  /** Position and heading at time t along a unit's timed route, on the right-hand lane, cutting corners as a driver would. */
-  routePose(R, t) {
-    const C = R.cells
-    const T = R.times
-    let i = 0
-    while (i + 2 < C.length && T[i + 1] <= t) i++
-    const f = clamp((t - T[i]) / Math.max(1e-6, T[i + 1] - T[i]), 0, 1)
+  /** A route's cells as a lane line a driver follows: points, cumulative lengths, and a speed limit at each point. */
+  routePath(C, start = null) {
     const cen = (k) => [cellToWorld(k % GRID), cellToWorld((k - (k % GRID)) / GRID)]
-    const lane = this.net.kind[C[i]] === AVENUE ? 2.4 : LANE
-    // the point where the route crosses from cell a to cell b, on its lane
+    const laneOf = (k) => (this.net.kind[k] === AVENUE ? 2.4 : LANE)
     const edge = (a, b) => {
       const [ax, az] = cen(a)
       const [bx, bz] = cen(b)
-      const d = dirOf(bx - ax, bz - az)
-      const [rx, rz] = right(d)
+      const [rx, rz] = right(dirOf(bx - ax, bz - az))
+      const lane = laneOf(a)
       return [(ax + bx) / 2 + rx * lane, (az + bz) / 2 + rz * lane]
     }
-    // the point at a cell's middle: halfway between the edges either side of it
-    const mid = (q) => {
-      if (q <= 0 || q >= C.length - 1) {
-        const a = q <= 0 ? C[0] : C[C.length - 2]
-        const b = q <= 0 ? C[1] : C[C.length - 1]
-        const [ax, az] = cen(a)
-        const [bx, bz] = cen(b)
-        const [rx, rz] = right(dirOf(bx - ax, bz - az))
-        const [cx, cz] = cen(C[q <= 0 ? 0 : C.length - 1])
-        return [cx + rx * lane, cz + rz * lane]
-      }
-      const e0 = edge(C[q - 1], C[q])
-      const e1 = edge(C[q], C[q + 1])
-      return [(e0[0] + e1[0]) / 2, (e0[1] + e1[1]) / 2]
+    const end = (q) => {
+      const a = q === 0 ? C[0] : C[C.length - 2]
+      const b = q === 0 ? C[1] : C[C.length - 1]
+      const [ax, az] = cen(a)
+      const [bx, bz] = cen(b)
+      const [rx, rz] = right(dirOf(bx - ax, bz - az))
+      const [cx, cz] = cen(C[q])
+      return [cx + rx * laneOf(C[q]), cz + rz * laneOf(C[q])]
     }
-    const E = edge(C[i], C[i + 1])
-    const [a, b, g] = f < 0.5 ? [mid(i), E, f * 2] : [E, mid(i + 1), f * 2 - 1]
-    const x = a[0] + (b[0] - a[0]) * g
-    const z = a[1] + (b[1] - a[1]) * g
-    const k = this.cellOf(x, z)
-    return { x, z, y: this.surfaceAt(k, x, z), yaw: Math.atan2(-(b[1] - a[1]), b[0] - a[0]) }
+    const pts = [end(0)]
+    for (let q = 0; q + 1 < C.length; q++) {
+      const e = edge(C[q], C[q + 1])
+      if (q > 0) {
+        const prev = edge(C[q - 1], C[q])
+        pts.push([(prev[0] + e[0]) / 2, (prev[1] + e[1]) / 2])
+      }
+      pts.push(e)
+    }
+    pts.push(end(C.length - 1))
+    if (start && Math.hypot(start[0] - pts[1][0], start[1] - pts[1][1]) < 40) pts[0] = start
+    const cum = [0]
+    for (let q = 1; q < pts.length; q++) cum.push(cum[q - 1] + Math.hypot(pts[q][0] - pts[q - 1][0], pts[q][1] - pts[q - 1][1]))
+    // slow for the turns, and to a stop at the end
+    const lim = pts.map((p, q) => {
+      if (q === 0 || q === pts.length - 1) return 0
+      const a = Math.atan2(p[1] - pts[q - 1][1], p[0] - pts[q - 1][0])
+      const b = Math.atan2(pts[q + 1][1] - p[1], pts[q + 1][0] - p[0])
+      const turn = Math.abs(((b - a + 3 * Math.PI) % (2 * Math.PI)) - Math.PI)
+      return turn > 0.3 ? 5.5 : RESP_CRUISE
+    })
+    return { pts, cum, lim, len: cum[cum.length - 1], end: C[C.length - 1] }
   }
 
-  /** Parked at the kerb of cell k on building b's side, lined up behind any unit already there. */
-  parkPose(k, b, type, parked) {
-    const cx = cellToWorld(k % GRID)
-    const cz = cellToWorld((k - (k % GRID)) / GRID)
+  /** Move unit V along path P for dt (accelerating, braking for what's ahead); its pose there. */
+  drivePath(V, P, dt) {
+    const { pts, cum, lim } = P
+    let i = 0
+    while (i + 2 < cum.length && cum[i + 1] <= V.s) i++
+    // the fastest it can go and still slow in time for every limit within braking range
+    let cap = RESP_CRUISE
+    for (let q = i + 1; q < cum.length && cum[q] - V.s < 60; q++) cap = Math.min(cap, Math.sqrt(lim[q] ** 2 + 2 * RESP_BRAKE * Math.max(0, cum[q] - V.s)))
+    if (this.depthAt) {
+      const d = this.depthAt(this.cellOf(pts[i][0], pts[i][1]))
+      if (d > 0.3) cap = Math.min(cap, 6) // through floodwater (or a boat), slowly
+    }
+    V.v = V.v < cap ? Math.min(cap, V.v + RESP_ACCEL * dt) : cap
+    V.s = Math.min(P.len, V.s + Math.max(V.v, 0.8) * dt)
+    while (i + 2 < cum.length && cum[i + 1] <= V.s) i++
+    const a = pts[i]
+    const b = pts[i + 1]
+    const f = clamp((V.s - cum[i]) / Math.max(1e-6, cum[i + 1] - cum[i]), 0, 1)
+    const x = a[0] + (b[0] - a[0]) * f
+    const z = a[1] + (b[1] - a[1]) * f
+    // ease the heading round the corner rather than snapping at each point
+    let yaw = Math.atan2(-(b[1] - a[1]), b[0] - a[0])
+    if (V.yaw != null) {
+      const d = ((yaw - V.yaw + 3 * Math.PI) % (2 * Math.PI)) - Math.PI
+      yaw = V.yaw + d * Math.min(1, dt * 8)
+    }
+    V.yaw = yaw
+    return { x, z, y: this.surfaceAt(this.cellOf(x, z), x, z), yaw }
+  }
+
+  /**
+   * A parking spot at the kerb on building b's side, as near cell k as there is
+   * one: one vehicle to a 10 m stretch of kerb, only where the kerb is straight
+   * (never across a junction or a side street, never off the road). Null if
+   * every spot nearby is taken.
+   */
+  slotPose(k, b, type, parked) {
+    const ci = k % GRID
+    const cj = (k - ci) / GRID
     let sx = 0
     let sz = 0
-    if (b) {
-      const vx = b.cx - cx
-      const vz = b.cz - cz
-      if (Math.abs(vx) > Math.abs(vz)) sx = Math.sign(vx) || 1
-      else sz = Math.sign(vz) || 1
-    } else sz = 1
+    // the kerb is across the street: which way the street runs decides the side
+    const isRoad = (i, j) => i >= 0 && j >= 0 && i < GRID && j < GRID && !!this.road[idx(i, j)]
+    const ew = isRoad(ci - 1, cj) || isRoad(ci + 1, cj)
+    const ns = isRoad(ci, cj - 1) || isRoad(ci, cj + 1)
+    const vx = b ? b.cx - cellToWorld(ci) : 0
+    const vz = b ? b.cz - cellToWorld(cj) : 1
+    if (ew && !ns) sz = Math.sign(vz) || 1
+    else if (ns && !ew) sx = Math.sign(vx) || 1
+    else if (Math.abs(vx) > Math.abs(vz)) sx = Math.sign(vx) || 1
+    else sz = Math.sign(vz) || 1
     const ax = -sz // along the kerb
     const az = sx
-    const key = k * 4 + dirOf(sx, sz)
-    const n = parked.get(key) ?? 0
-    parked.set(key, n + 1)
-    const L = RESPONDER_LENGTH[type] + 0.8
-    const along = n === 0 ? 0 : (n % 2 ? 1 : -1) * Math.ceil(n / 2) * L
-    const x = cx + sx * PARK_OFF + ax * along
-    const z = cz + sz * PARK_OFF + az * along
-    return { x, z, y: this.surfaceAt(this.cellOf(x, z), x, z), yaw: Math.atan2(-az, ax) }
+    const ok = (i, j) => {
+      if (i < 0 || j < 0 || i >= GRID || j >= GRID) return false
+      const kk = idx(i, j)
+      if (!this.road[kk] || this.net.kind[kk] === JUNCTION || this.roads?.closed?.[kk]) return false
+      const si = i + sx
+      const sj = j + sz
+      // the kerb side must be the edge of the road, not another lane or a side street
+      return !(si >= 0 && sj >= 0 && si < GRID && sj < GRID && this.road[idx(si, sj)])
+    }
+    for (let m = 0; m <= 8; m++) {
+      for (const sg of m ? [1, -1] : [1]) {
+        const i = ci + ax * m * sg
+        const j = cj + az * m * sg
+        if (!ok(i, j)) continue
+        const key = idx(i, j) * 4 + dirOf(sx, sz)
+        if (parked.has(key)) continue
+        parked.add(key)
+        const x = cellToWorld(i) + sx * PARK_OFF
+        const z = cellToWorld(j) + sz * PARK_OFF
+        return { x, z, y: this.surfaceAt(this.cellOf(x, z), x, z), yaw: Math.atan2(-az, ax), key }
+      }
+    }
+    // no kerb on that side (or it's full): try the other side of the street once
+    if (b && !b.flipped) return this.slotPose(k, { cx: 2 * cellToWorld(ci) - b.cx, cz: 2 * cellToWorld(cj) - b.cz, flipped: true }, type, parked)
+    return null
   }
 
   /** The road, or the water over it (for a boat). */
@@ -1746,8 +1913,8 @@ export class CityLife {
   }
 
   /** Draw the units and flash their beacons. */
-  updateResponders(night) {
-    const poses = this.respView ?? this.responderPoses()
+  updateResponders(night, dt) {
+    const poses = this.respView ?? this.responderPoses(dt)
     this.respPoses = poses
     this.respMoving = poses.filter((p) => p.moving && p.lights)
     for (const type of RESPONDERS) {
@@ -1817,6 +1984,13 @@ export class CityLife {
     geo.computeBoundingBox()
     ;(this.beaconH ??= {})[type] = geo.boundingBox.max.y + 0.2
     const mat = km ? vehicleModelMaterial(this.world.envTexture) : vehicleMaterial(this.world.envTexture)
+    // never faded, so drawn solid: smoke and dust in front of a unit cover it
+    const compile = mat.onBeforeCompile
+    mat.onBeforeCompile = (sh, r) => {
+      compile(sh, r)
+      mat.transparent = false
+    }
+    mat.transparent = false
     this.world.trackEnv?.(mat)
     return new THREE.InstancedMesh(geo, mat, cap)
   }

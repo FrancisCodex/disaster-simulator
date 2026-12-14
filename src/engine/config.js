@@ -820,8 +820,9 @@ export const UPGRADES = {
 }
 
 export const SPEEDS = [
-  { label: '1 min/s', mult: 60 },
-  { label: '5 min/s', mult: 300 },
-  { label: '15 min/s', mult: 900 },
-  { label: '1 h/s', mult: 3600 },
+  // pace: how much faster the traffic, people and response units move than in real time
+  { label: '1 min/s', mult: 60, pace: 2 },
+  { label: '5 min/s', mult: 300, pace: 3 },
+  { label: '15 min/s', mult: 900, pace: 4 },
+  { label: '1 h/s', mult: 3600, pace: 6 },
 ]

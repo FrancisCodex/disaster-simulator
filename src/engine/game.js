@@ -1556,7 +1556,7 @@ export class Game {
   lifeContext() {
     const sim = this.flood || this.preview
     const city = this.city
-    const ctx = { quake: false, quakeT: 0, flood: false, warned: false, rain: 0 }
+    const ctx = { quake: false, quakeT: 0, flood: false, warned: false, rain: 0, pace: this.phase === 'sim' ? (SPEEDS[this.speedIdx].pace ?? 1) : 1 }
     if (sim && city) {
       ctx.depthAt = (k) => {
         const h = sim.h[k]
