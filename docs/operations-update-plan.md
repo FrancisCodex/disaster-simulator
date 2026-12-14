@@ -91,6 +91,37 @@ Each numbered item is one commit.
 
 *Check:* headless runs are repeatable for a seed. A city with its only fire station cut off by rubble now does visibly worse than one whose station can get out.
 
+✅ **Built (phase 3).** What was built, and what changed from the plan above:
+
+* **3.1–3.2 `operations.js`.** Units (engine, squad, ambulance, boat) with a base, a cell and a route timed cell by cell, so phase 4 can draw them anywhere along it. States: idle → en route (turnout first) → on scene, or loading → transport → handover → back for more; returning; lost; outside (mutual aid). Units in motion reroute when streets close and drop the job if cut off.
+  * **Dispatch.** Each step, free units go to the incidents still short of crews. Each unit type ranks incidents its own way (`rank`), so engines take fires before helping at collapses. The nearest unit by travel time (turnout included) goes. Ambulances and boats aren't sent anywhere unless there is somewhere to take people.
+  * **Crews walk the last stretch.** Engines and squads stop where a street is closed and walk the rest, climbing rubble if there is no road in (0.3 m/s, not over a fallen bridge), but only on the last stretch to the job. The vehicle stays parked where the rubble starts. Without this, a collapse's own rubble kept every squad away from it. A base boxed in by rubble keeps its units in.
+  * **Mutual aid** (moved here from phase 2). `aidDelay`: about 1 h when only the district was hit, up to 3 h when the region was (neighbours have their own damage). A heavy-rescue team comes after 8–12 h **(verify)**.
+* **3.3 Quake.** At the main shock each fire station gets 2 engines and 1 squad, and each hospital gets 1 ambulance per 40 beds, plus 1. Units in a wrecked base are lost, and one engine in a heavily damaged station is stuck. Half an hour in, the city calls engines, squads and ambulances from neighbouring towns, sized to the damage.
+  * Fires: only engines on scene put them out (0.5 an hour per engine, up to 3, times water pressure).
+  * Rescue: squads get 2.5 people an hour out of a collapsed building, 5 out of a damaged one **(verify)**. Engine crews help at half that rate. A big collapse asks for several squads. Neighbour rescue is unchanged.
+  * Injured: the critically injured wait at the building (`waitCrit`) until an ambulance takes them to a working hospital, or neighbours do. Neighbours manage 40% an hour by car where a hospital can be reached by road, else 15% on foot. Hospital admissions are unchanged; those waiting at the door die at ¾ of the rate of those still out.
+* **3.4 Typhoon.** Each station gets 2 engines and 2 boats, with 4 people a trip **(verify)**. Boats go most endangered first, to the nearest open shelter, or to dry ground at a solid public building where there are no shelters (the reference metropolis has none).
+  * Boats waiting at a station flooded 1 m deep are swamped, and engines at 0.6 m. "Pre-position rescue boats" drives the boats to the shelters, which become their base.
+  * Crews don't go out above 80 km/h (10-min wind) **(verify)**.
+* **3.5 Reference scenarios** (`node scripts/ops-check.mjs`): quakes on metropolis 12345 (Major, Severe), metropolis 777 (Severe), rural 7 (Major, Severe) and megacity 2024 (Severe), all 24 h, plus Haiyan (36 h) and Ketsana (48 h) on metropolis 12345. Before → after:
+
+  | Scenario | Deaths | Trapped deaths | Fire deaths | Rescued | Fires burnt out |
+  |---|---|---|---|---|---|
+  | Metropolis 12345, Major | 44 → 45 | 5 → 13 | 4 → 2 | 115 → 101 | 9 → 2 |
+  | Metropolis 12345, Severe | 222 → 202 | 41 → 44 | 9 → 8 | 303 → 278 | 5 → 7 |
+  | Metropolis 777, Severe | 315 → 283 | 51 → 55 | 16 → 16 | 376 → 355 | 4 → 4 |
+  | Rural 7, Major | 19 → 21 | 1 → 3 | 0 → 0 | 27 → 23 | 7 → 8 |
+  | Megacity 2024, Severe | 3,716 → 3,665 | 1,064 → 935 | 497 → 665 | 2,277 → 2,531 | 29 → 82 |
+  | Haiyan | 157 → 181 | | | 156 → 0 | |
+  | Ketsana | 26 → 28 | | | 237 → 232 | |
+
+  * Total deaths are within ±10% of today's everywhere except Haiyan.
+  * **Haiyan: deliberate.** People are in danger only while the wind is 143–253 km/h, and the surge has drained before it drops below 100. The old formula rescued 156 people in the eyewall; no boat could.
+  * **The megacity's fires spread further.** 99 fires for 12 engines plus aid is a conflagration. Before, every fire in the district got suppression at once.
+  * People are no longer pulled out of rubble the moment it falls, so a few are still trapped in a collapse from the last hour's aftershock when a run ends.
+* **Check.** Repeatable: yes (same totals twice). All three metropolis stations boxed in by rubble at the main shock: 216 deaths against 202, fire deaths 8 → 22, trapped deaths 44 → 51. The rural town (one station) shows no clear difference: 40 against 41 at Severe. Neighbours dig most people out there, and help from outside arrives in 3 h.
+
 ### Phase 4: vehicles on the map
 
 4.1 **Responder vehicles in `CityLife`.** Each unit en route is a vehicle that follows its route through the existing car model: a route overrides the random turn in `enterCell`, and the vehicle keeps the lane, signal and car-following behaviour. Flashing lights at night and by day; ordinary cars ahead pull over and stop; responders may pass red lights slowly. A unit on scene parks beside the building.
@@ -126,6 +157,14 @@ Each numbered item is one commit.
 * Rescue boat capacity and trip times in urban floods (e.g. Ondoy, Harvey) **(verify)**.
 * Ambulance capacity and handover times **(verify)**.
 * Water depths that stop fire engines and ambulances **(verify)**.
+
+Checked at the start of phase 3:
+
+* **Turnout and travel: confirmed.** NFPA 1710 sets 80 s turnout for fire calls and 60 s for medical calls, and 240 s travel for the first engine, met on 90% of calls (IAFF summary of NFPA 1710; DC Fire & EMS). Used as `TURNOUT`; with all streets open, the first unit reaches a fire in 2–3 minutes.
+* **Survival under rubble: supports the model's shape, no per-team rates found.** Most survivors are pulled out within 24 h (93% within 24 h in the 1980 Irpinia study), and odds fall each day after. No source gave extraction rates per USAR team by collapse type, so `SQUAD_RATE` stays an estimate, tuned in 3.5. INSARAG guidance is the place to look.
+* **Rescue boats: not found.** Capacity is set per boat by its placard, and inflatables carry more than jon boats. No source gave trip times. The 4 people a trip and 240 s to load are estimates.
+* **Ambulances:** 2 patients, 10 min handover: estimates, not checked.
+* **Water depth for emergency vehicles: no single figure.** It is the wading depth in each vehicle's specification. Cars are advised against anything over ~10 cm. The 0.5 m in `routing.js` stays an estimate.
 
 ## 5. Not in this update
 
