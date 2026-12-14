@@ -20,7 +20,7 @@ import { KERB } from './roads.js'
 import { analyzeRoads, AVENUE, JUNCTION, STREET, END, BEND } from './roadNet.js'
 import { vehicleModelMaterial } from './quaternius.js'
 import { mmiFromPga } from './quakePhysics.js'
-import { TREE, POLE, bitAt } from './roadState.js'
+import { TREE, POLE, CARRIAGEWAY, bitAt } from './roadState.js'
 
 /** Fear (0..1) from felt shaking (surface PGA in g): none at intensity IV (felt outdoors by few), ¼ at V, ½ at VI, ¾ at VII, full at VIII. */
 const PANIC = 0.88 // fear above which people run blindly
@@ -761,6 +761,42 @@ export class CityLife {
     })
     mesh.count = spots.length
     mesh.instanceMatrix.needsUpdate = true
+  }
+
+  /**
+   * A pole of length len standing at (x, z) falls toward (ax, az): the road
+   * cells it lies across, with the share of each carriageway it covers and the
+   * side it came from ({ k, frac, side }, side a DIRS index), for RoadState.obstruct.
+   */
+  coverAlong(x, z, ax, az, len) {
+    const n = Math.hypot(ax, az) || 1
+    const ux = ax / n
+    const uz = az / n
+    const span = new Map() // cell → [lo, hi] across the carriageway, and where the pole stands
+    for (let s = 0; s <= len; s += 0.25) {
+      const px = x + ux * s
+      const pz = z + uz * s
+      const k = this.cellOf(px, pz)
+      if (!this.road[k]) continue
+      const i = k % GRID
+      const j = (k - i) / GRID
+      const ew = this.net.axis[k] === 1 // the street runs east–west: across it is z
+      const off = ew ? pz - cellToWorld(j) : px - cellToWorld(i)
+      let e = span.get(k)
+      if (!e) span.set(k, (e = { lo: off, hi: off, ew, base: ew ? z - cellToWorld(j) : x - cellToWorld(i) }))
+      e.lo = Math.min(e.lo, off)
+      e.hi = Math.max(e.hi, off)
+    }
+    const out = []
+    for (const [k, e] of span) {
+      const w = this.net.isJ(k) ? CELL : CARRIAGEWAY
+      const covered = Math.max(0, Math.min(e.hi, w / 2) - Math.max(e.lo, -w / 2))
+      const frac = covered / w
+      // it came from the side its base stands on
+      const side = e.ew ? (e.base > 0 ? 1 : 3) : e.base > 0 ? 0 : 2
+      if (frac > 0) out.push({ k, frac, side })
+    }
+    return out
   }
 
   /** Close road cell k for traffic only: a big debris piece lies on it. The simulation doesn't know. */

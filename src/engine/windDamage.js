@@ -487,18 +487,20 @@ export class WindDamage {
       p.p = P
       if (!this.rng.chance(draw)) continue
       p.down = true
-      if (!life.knockPole(p, wx + 0.15 * this.rng.normal(), wz + 0.15 * this.rng.normal())) continue
+      const ax = wx + 0.15 * this.rng.normal()
+      const az = wz + 0.15 * this.rng.normal()
+      if (!life.knockPole(p, ax, az)) continue
       n++
       this.stats.poles++
-      // a column across the carriageway closes it; some carry the overhead supply
+      // where it lies across the carriageway it narrows or closes the street; some carry the overhead supply
+      for (const c of life.coverAlong(p.x, p.z, ax, az, p.kind === 'lamp' ? 7.5 : 4.2)) {
+        if (this.roads?.obstruct(c.k, POLE, c.frac, c.side)) {
+          this.stats.roads++
+          this.pending.roads++
+        }
+      }
       const i = clamp(Math.floor((p.x + wx * 4 + 500) / 10), 0, GRID - 1)
       const j = clamp(Math.floor((p.z + wz * 4 + 500) / 10), 0, GRID - 1)
-      const k = idx(i, j)
-      if (this.city.cellType[k] === CELL_ROAD && !this.roads?.isClosed(k) && this.rng.chance(0.3)) {
-        this.roads?.close(k, POLE)
-        this.stats.roads++
-        this.pending.roads++
-      }
       if (this.rng.chance(0.1)) this.feederFault(i, j, 'poles')
     }
     if (n && !this.flags.poles) {

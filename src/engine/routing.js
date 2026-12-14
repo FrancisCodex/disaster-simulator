@@ -26,6 +26,8 @@ export const BOAT_DEPTH = 0.5
 export const DRIVE_DEPTH = 0.5
 /** Simulation seconds before a flood route is worked out again on the new water. */
 export const DEPTH_REFRESH = 300
+/** Speed through a narrowed street (one lane left, taking turns), as a share of free flow. (verify) */
+export const NARROW_SLOW = 0.4
 /** How far (cells) a building may stand back from the street across its own lot. */
 export const LOT_DEPTH = 4
 
@@ -115,7 +117,7 @@ export class Router {
     const d = this.depth ? this.depth[k] : 0
     if (mode === 'boat' && d >= BOAT_DEPTH && this.city.buildingAt[k] < 0) return BOAT_SPEED
     if (!this.roads.road[k] || this.roads.closed[k]) return 0
-    return this.base[k] * wading(d)
+    return this.base[k] * wading(d) * (this.roads.narrow[k] ? NARROW_SLOW : 1)
   }
 
   /** Can mode pass through cell k at all? */
