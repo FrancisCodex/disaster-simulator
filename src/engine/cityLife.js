@@ -1796,9 +1796,22 @@ export class CityLife {
     this.beacons.material.uniforms.uNight.value = Math.max(0.75, night)
   }
 
+  /** Swaps in the Blender-made vehicles; units already drawn are rebuilt with them. */
+  setResponderModels(models) {
+    this.respModels = models
+    for (const t of RESPONDERS) {
+      const mesh = this[`resp_${t}`]
+      if (!mesh || !models[t]) continue
+      this.group.remove(mesh)
+      mesh.dispose()
+      this[`resp_${t}`] = null
+    }
+  }
+
   responderMesh(type, cap) {
-    const km = type === 'ambulance' ? this.models?.cars?.ambulance : null
-    const geo = km ? km.geometry.clone() : responderGeometry(type)
+    const bm = this.respModels?.[type]
+    const km = bm ?? (type === 'ambulance' ? this.models?.cars?.ambulance?.geometry : null)
+    const geo = km ? km.clone() : responderGeometry(type)
     geo.setAttribute('aFade', new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count).fill(1), 1))
     // the beacons sit just above the roof of whichever model is used
     geo.computeBoundingBox()

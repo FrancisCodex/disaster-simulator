@@ -18,6 +18,7 @@ import { CityLife } from './cityLife.js'
 import { buildRoadMeshes } from './roads.js'
 import { Subsurface } from './subsurface.js'
 import { loadModels } from './quaternius.js'
+import { loadResponderModels } from './responderModels.js'
 import { Wreckage } from './wreckage.js'
 import { buildingPeriod } from './quakeSim.js'
 import { M_SHOP } from './archetypes.js'
@@ -162,6 +163,8 @@ export class World {
       this.life.models = m
       this.onAssetsLoaded?.()
     })
+    // the emergency vehicles modelled in Blender (scripts/blender/responders.py)
+    loadResponderModels().then((m) => this.life.setResponderModels(m))
     // the district is always shown as a cut-away block; the generated landscape
     // around it is switched off for now (fewer generated assets, faster)
     this.showWorld = false
