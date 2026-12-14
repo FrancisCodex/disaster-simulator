@@ -26,6 +26,8 @@ export const BOAT_DEPTH = 0.5
 export const DRIVE_DEPTH = 0.5
 /** Simulation seconds before a flood route is worked out again on the new water. */
 export const DEPTH_REFRESH = 300
+/** How far (cells) a building may stand back from the street across its own lot. */
+export const LOT_DEPTH = 4
 
 /** How much shallow water slows a truck: none below 15 cm, crawling near DRIVE_DEPTH. */
 function wading(d) {
@@ -123,19 +125,28 @@ export class Router {
 
   /**
    * The cells next to building b's footprint that mode can use: where a crew
-   * leaves its station, or pulls up at a building. On the road a cell beside a
-   * corner counts too (a station on a corner lot opens onto either street).
+   * leaves its station, or pulls up at a building. Some buildings stand back
+   * from the street across their own lot, so the search widens ring by ring
+   * (up to LOT_DEPTH cells) to the first ring that has any street in it, open
+   * or not: a station whose own streets are closed is cut off, it can't cut
+   * across the next block. A boat can also leave or arrive from deep water.
    */
   doorCells(mode, b) {
-    const out = []
-    for (let j = b.y - 1; j <= b.y + b.d; j++)
-      for (let i = b.x - 1; i <= b.x + b.w; i++) {
-        if (i < 0 || j < 0 || i >= GRID || j >= GRID) continue
-        if (i >= b.x && i < b.x + b.w && j >= b.y && j < b.y + b.d) continue
-        const k = idx(i, j)
-        if (this.passable(mode, k)) out.push(k)
-      }
-    return out
+    for (let r = 1; r <= LOT_DEPTH; r++) {
+      const out = []
+      let any = false
+      for (let j = b.y - r; j <= b.y + b.d - 1 + r; j++)
+        for (let i = b.x - r; i <= b.x + b.w - 1 + r; i++) {
+          if (i < 0 || j < 0 || i >= GRID || j >= GRID) continue
+          if (i > b.x - r && i < b.x + b.w - 1 + r && j > b.y - r && j < b.y + b.d - 1 + r) continue // inside the ring
+          const k = idx(i, j)
+          const afloat = mode === 'boat' && this.depth && this.depth[k] >= BOAT_DEPTH && this.city.buildingAt[k] < 0
+          if (this.roads.road[k] || afloat) any = true
+          if (this.passable(mode, k)) out.push(k)
+        }
+      if (any) return out
+    }
+    return []
   }
 
   /**
