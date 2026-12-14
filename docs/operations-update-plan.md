@@ -48,6 +48,13 @@ Each numbered item is one commit.
 
 *Check:* the same seed gives the same blockages twice. The quake shadow and the typhoon workers report blocked roads. Traffic still avoids rubble.
 
+✅ **Built (phase 1).** What was built, and what changed from the plan above:
+* **`RoadState` (`roadState.js`) holds closures only:** rubble, landslide, bridge, tree and pole, as bits per road cell, with a `version` that routes can be cached against. Flood depth and fire heat are not copied into it: the routing in phase 2 reads them from the flood solver and the fire state when it needs them, so there is no second copy to keep in step.
+* **Who closes what.** `QuakeSim` closes rubble in `onCollapse` (every collapse goes through it), bridges when a group reaches damage state 3, and landslide cells as each shock makes them. `StormRun` owns one `RoadState`, shared by `WindDamage` (rubble, trees, poles) and `FloodImpact` (wreckage of a building swept away). The rubble from a building draws from its own seed, as in phase 5b. The run's seed reaches `QuakeSim` as a new `seed` option, so the main random stream isn't touched and quake results are unchanged.
+* **The picture reveals, it doesn't decide.** `CityLife.attachRoads` follows the run's `RoadState`. Rubble shows once the collapse animation lands (`World.becomeRubble` → `revealAround`), bridges once their damage shows, landslides once the ground is redrawn, trees and poles at once. Big debris pieces at rest on a road still block traffic, as a local closure the simulation doesn't know about.
+* **1.3 became barriers.** Closures were invisible except through the traffic, so storing them in the replay would have shown nothing. Red-and-white barriers now stand across the carriageway wherever an open street meets a closed one, live and from each timeline frame's bitset (`vis.roads`, 1,250 bytes a frame).
+* **Results.** Headless, seed 12345, metropolis: quake level 4 after 6 h, 243 cells closed (186 rubble, 58 bridge), the same twice. Typhoon level 5 after 36 h, 417 closed (379 rubble, 48 trees), the same twice. Before, the typhoon's headless runs counted the trees but had no rubble at all. Live, a super typhoon closed 402 cells by hour 7 (230 rubble, 125 poles, 78 trees).
+
 ### Phase 2: routing
 
 2.1 **`routing.js`.** Travel time over the road grid (100 × 100 cells, 10 m each): Dijkstra from each station and hospital, re-run only when the road state changes. Speeds by road kind (avenue, street, junction), slowed in shallow water. Boats route over water deep enough to float in (~0.5 m **(verify)**), starting from their station or the staging shelter. Gives `timeFrom(station, cell)`, the route as a list of cells, and which facilities are cut off.
