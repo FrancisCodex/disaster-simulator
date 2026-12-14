@@ -10,7 +10,7 @@ import { occupancyAt, idx } from './cityGen.js'
 import { GroundFailure } from './groundFailure.js'
 import { FireSim } from './fireSim.js'
 import { RoadState } from './roadState.js'
-import { Operations, priority, aidDelay } from './operations.js'
+import { Operations, priority, aidDelay, fleetFor } from './operations.js'
 import { normCdf, clamp } from './math.js'
 import { sourceParams, faultGeometry, siteDistances, rockPga, siteFactor, gmpeFor, MECHANISMS, SOIL_VS30 } from './quakePhysics.js'
 
@@ -954,14 +954,19 @@ export class QuakeSim {
       },
     }))
     let lost = 0
-    for (const b of city.buildings) {
-      if (b.removed) continue
+    // the city's fleet, by the stations, hospitals and EMS it keeps (FLEET)
+    const byBase = new Map()
+    for (const [b, type] of fleetFor(city)) {
+      if (!byBase.has(b)) byBase.set(b, [])
+      byBase.get(b).push(ops.addUnit(type, b))
+    }
+    for (const [b, units] of byBase) {
       const f = b.type === 'fire' || b.type === 'hospital' ? this.facilityFactor(b) : 1
-      const units = []
-      if (b.type === 'fire') units.push(ops.addUnit('engine', b), ops.addUnit('engine', b), ops.addUnit('squad', b))
-      else if (b.type === 'hospital') for (let q = 0; q < 1 + Math.round(b.beds / 40); q++) units.push(ops.addUnit('ambulance', b))
-      else continue
-      const out = f === 0 ? units : f < 1 ? units.slice(0, 1) : []
+      if (b.type !== 'fire' && b.type !== 'hospital') {
+        // the city hall's ambulances are lost only if the building is wrecked
+        if (!this.st.get(b.id)?.collapsed) continue
+      }
+      const out = f === 0 || b.type === 'civic' ? units : f < 1 ? units.slice(0, 1) : []
       for (const u of out) ops.loseUnit(u)
       lost += out.length
       if (f === 0) this.st.get(b.id).opsLost = true

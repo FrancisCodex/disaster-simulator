@@ -31,6 +31,54 @@ export const LOAD = { ambulance: 300, boat: 240 }
 export const HANDOVER = { ambulance: 600, boat: 180 }
 
 /**
+ * The city's own fleet, by what it has to keep it (real vehicles; rough figures
+ * for the Philippines and similar cities, verify):
+ *   stationMax: the most engines one station keeps; squads: rescue trucks in
+ *   the city, at its largest stations; govAmbulances: a government EMS fleet
+ *   (the city's disaster office) based at the city hall, on top of the hospitals'.
+ * A rural town: 1 engine a station, 1–2 ambulances a hospital. A metropolis:
+ * 4–7 engines, 10–15 ambulances. A megacity: 10–15 engines, 20–30 ambulances.
+ */
+export const FLEET = {
+  rural: { stationMax: 1, squads: 0, govAmbulances: 0 },
+  metropolis: { stationMax: 3, squads: 1, govAmbulances: 4 },
+  megacity: { stationMax: 3, squads: 2, govAmbulances: 6 },
+}
+/** Hospital beds for each ambulance a hospital runs (at least one). */
+export const BEDS_PER_AMBULANCE = 25
+
+/** Floor area of a station (m²). */
+const stationArea = (b) => b.area ?? b.w * b.d * 100 * (b.floors ?? 1)
+
+/**
+ * The vehicles each building keeps, as [building, type][]: engines by the
+ * size of the station (one, a second over 600 m² of floor, a third over
+ * 1,200 m², up to the city's limit; its headquarters, the largest, keeps at
+ * least two where it can), rescue trucks at the largest stations, ambulances
+ * by hospital beds, and the government's ambulances at the city hall.
+ * types: the vehicle types the run uses (a typhoon has no rescue trucks or ambulances of its own).
+ */
+export function fleetFor(city, types = ['engine', 'squad', 'ambulance']) {
+  const F = FLEET[city.type] ?? FLEET.metropolis
+  const live = city.buildings.filter((b) => !b.removed)
+  const stations = live.filter((b) => b.type === 'fire').sort((a, b) => stationArea(b) - stationArea(a))
+  const out = []
+  stations.forEach((b, q) => {
+    const a = stationArea(b)
+    let n = Math.min(F.stationMax, 1 + (a >= 600 ? 1 : 0) + (a >= 1200 ? 1 : 0))
+    if (q === 0) n = Math.max(n, Math.min(2, F.stationMax))
+    if (types.includes('engine')) for (let k = 0; k < n; k++) out.push([b, 'engine'])
+    if (types.includes('squad') && q < F.squads) out.push([b, 'squad'])
+  })
+  if (types.includes('ambulance')) {
+    for (const b of live) if (b.type === 'hospital') for (let k = 0; k < Math.max(1, Math.round((b.beds ?? 0) / BEDS_PER_AMBULANCE)); k++) out.push([b, 'ambulance'])
+    const hall = live.find((b) => b.type === 'civic')
+    if (hall) for (let k = 0; k < F.govAmbulances; k++) out.push([hall, 'ambulance'])
+  }
+  return out
+}
+
+/**
  * How urgent an incident is, for the dispatcher: lives at risk first (people
  * trapped, in a burning building, in danger in the water, casualties waiting),
  * then how likely a fire is to spread (0–1: burning neighbours close by,

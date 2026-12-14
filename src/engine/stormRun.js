@@ -19,7 +19,7 @@
 import { GRID, CELL, CELL_RIVER, CITY_TYPES, BUILDING_TYPES, RIVER_ALARMS } from './config.js'
 import { PLAN_ACTIONS, PLAN_TRIGGERS, DEFAULT_PLAN, surgeBand, alarmLevel, triggerMet } from './evacPlan.js'
 import { idx, cellToWorld } from './cityGen.js'
-import { Rng, clamp, smoothstep, lerp } from './math.js'
+import { Rng, clamp, smoothstep, lerp, fmtPeople } from './math.js'
 import { FloodSim } from './floodSim.js'
 import { FloodImpact } from './floodImpact.js'
 import { TyphoonSim } from './typhoonSim.js'
@@ -28,7 +28,7 @@ import { WindDamage } from './windDamage.js'
 import { StormHazards, STRIKE_R } from './stormHazards.js'
 import { FireSim } from './fireSim.js'
 import { RoadState } from './roadState.js'
-import { Operations, priority } from './operations.js'
+import { Operations, priority, fleetFor } from './operations.js'
 
 const HALF = (GRID * CELL) / 2
 
@@ -70,8 +70,8 @@ const ROOF_DEBRIS = 0.012
 const WRECK_DEBRIS = { wood_old: 0.15, wood_mod: 0.2, urm: 0.9, rc_low: 1, rc_mod: 1, rc_high: 1, isolated: 1, steel: 0.5 }
 
 // ---- the response (see operations.js); first estimates, tuned in docs/operations-update-plan.md §3.5
-/** Units per fire station in a typhoon. */
-const STATION_UNITS = { engine: 2, boat: 2 }
+/** Flood-rescue boats each fire station keeps in a typhoon (its engines come from FLEET). */
+const STATION_BOATS = 2
 /** Crews don't go out while the 10-minute wind over the city is above this (km/h) (verify). */
 const STAND_DOWN_KMH = 80
 /** Chance an hour that one engine crew puts out the fire it is fighting (heavy rain helps on its own). */
@@ -239,7 +239,7 @@ export class StormRun {
     switch (action) {
       case 'closeSchools': {
         const n = im.closeSchools()
-        this.log(t, `${when}${ago}: classes and work suspended. ~${Math.round(n).toLocaleString()} people sent home from schools and offices.`, 'info')
+        this.log(t, `${when}${ago}: classes and work suspended. ~${fmtPeople(n)} people sent home from schools and offices.`, 'info')
         break
       }
       case 'shutters': {
@@ -444,9 +444,11 @@ export class StormRun {
         canOperate: () => (this.typhoon.now?.kmh10 ?? 0) <= STAND_DOWN_KMH,
       },
     }))
+    // the stations' engines (FLEET), and their flood-rescue boats
+    for (const [b] of fleetFor(this.city, ['engine'])) ops.addUnit('engine', b)
     for (const b of this.city.buildings) {
       if (b.type !== 'fire' || b.removed) continue
-      for (const [type, n] of Object.entries(STATION_UNITS)) for (let q = 0; q < n; q++) ops.addUnit(type, b)
+      for (let q = 0; q < STATION_BOATS; q++) ops.addUnit('boat', b)
     }
     this.standDown = false
   }
