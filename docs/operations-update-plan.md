@@ -132,6 +132,19 @@ Each numbered item is one commit.
 
 *Check:* in the browser, an engine leaves the station, takes the detour round a blocked street and stops at the fire; the fire goes out on screen while it's there.
 
+✅ **Built (phase 4).** What was built, and what changed from the plan above:
+
+* **4.1 Not through the car model.** The simulation runs at least 60 times faster than the traffic (1 min/s is the slowest speed), so a vehicle driving the car model in real time would arrive hours of simulated time late. Each unit is drawn on its route on the simulation's clock instead (`CityLife.responderPoses`): in the right-hand lane, cutting corners at the middle of each cell. It doesn't stop at signals or queue behind cars. What remains of the plan:
+  * Ordinary cars within 20 m of a unit on the move with its lights on pull over and stop.
+  * Beacons flash in turn, by day and by night: red and white on fire units, red and blue on ambulances, blue on boats.
+  * A unit waiting to turn out, on scene, loading or handing over parks at the kerb on the building's side, half on the sidewalk and clear of the lane, lined up behind any unit already there.
+  * A crew that walked in over rubble leaves its vehicle where the rubble starts, often at the closed block's barriers. Boats float on the water.
+  * Units waiting in their base, lost, or not yet in the district aren't drawn.
+* **4.2 Models** (`responderGeometry` in `assets.js`): a red engine with a roof ladder and lockers, a white rescue truck with a red band, a box ambulance (the Quaternius ambulance when the detailed set is loaded), and an orange inflatable boat with an outboard. Beacons sit just above each model's roof.
+* **4.3 Replay.** Each timeline frame records the units on the map (type, position, heading, moving, lights). Scrubbing back draws that frame's units.
+* **Checked in the browser** (metropolis quake, Ketsana): engines on their way with cars stopped beside them (58 cars pulling over at one moment), two engines parked at a burning house, two staged at the barriers of a block closed by rubble, a boat launched on 0.77 m of floodwater at hour 18, and 11 units drawn from a replay frame. No console errors.
+* **Not checked:** the fire going out on screen while the engine is there. Fires go out on the simulation's 60-s steps, so whether it shows depends on the play speed.
+
 ### Phase 5: the player directs the response
 
 5.1 **Operations panel in the HUD.** Incidents (what, where, people involved, how long waiting) and units (state, where, ETA). Clicking either one moves the camera to it.
