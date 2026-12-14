@@ -1,0 +1,334 @@
+// The emergency response: fire engines, rescue squads, ambulances and rescue
+// boats as units that leave their base, drive the streets the simulation has
+// left open (Router over RoadState) and work at a particular incident.
+// Headless, like the rest of the simulation: QuakeSim and StormRun each own
+// one, so the quake's "without preparations" run and the typhoon's report
+// workers respond the same way the player watched.
+//
+// Each step the simulation hands over its incidents ({ key, kind, b, need,
+// priority }: a building on fire, a collapse with people trapped, injured
+// people waiting for an ambulance, people in danger in a flood), and asks back
+// which units are working where. Units move on a continuous clock: a unit
+// knows the cells of its route and when it reaches each one, so the picture
+// can draw it anywhere along the way.
+//
+// Travel times are symmetric (Router averages the two cells' speeds), so the
+// field from an incident gives every unit's time to it, and following the
+// field's `from` pointers from a unit's cell is the unit's route there.
+//
+// Times and capacities are first estimates; see docs/operations-update-plan.md §4.
+
+import { Router } from './routing.js'
+
+/** Seconds from the call to rolling out of the station: NFPA 1710 (80 s for fire calls, 60 s for medical); a boat has to be launched. */
+export const TURNOUT = { engine: 80, squad: 80, ambulance: 60, boat: 300 }
+/** How each kind of unit gets about. */
+const MODE = { engine: 'road', squad: 'road', ambulance: 'road', boat: 'boat' }
+/** People a unit carries: critically injured patients in an ambulance, evacuees in a rescue boat (verify). */
+export const CARRY = { ambulance: 2, boat: 4 }
+/** Seconds to load and to hand over at the far end. */
+export const LOAD = { ambulance: 300, boat: 240 }
+export const HANDOVER = { ambulance: 600, boat: 180 }
+
+export class Operations {
+  /**
+   * roads: the run's RoadState. depth: FloodSim.h, or null. hooks, all optional:
+   *   board(kind, b, max) → n   people taken on at building b (ambulance, boat)
+   *   land(kind, n, dest, from) n people from building `from` delivered to dest (a hospital,
+   *                             a shelter), or left at `from` (dest null) when there is nowhere to go
+   *   destinations(kind) → [b]  where an ambulance or boat takes its people
+   */
+  constructor(city, roads, { depth = null, hooks = {} } = {}) {
+    this.city = city
+    this.roads = roads
+    this.router = new Router(city, roads, { depth })
+    this.hooks = hooks
+    this.units = []
+    this.incidents = new Map()
+    this.time = 0
+    this.version = -1
+    this.stats = { dispatched: 0, responses: [], unreached: 0, lost: 0, aid: 0 }
+    this.log = [] // { t, text, level } for the game's feed
+  }
+
+  /** A unit of `type` based at building `home` (a station or hospital; null for crews from outside, at the edge). */
+  addUnit(type, home, { aid = false, rate = 1 } = {}) {
+    const u = { id: this.units.length, type, home, aid, rate, state: aid ? 'outside' : 'idle', job: null, cell: -1, route: null, load: 0, dest: null, until: 0, lost: false }
+    if (home) u.cell = this.router.doorCells(MODE[type], home)[0] ?? this.router.doorCells('road', home)[0] ?? -1
+    this.units.push(u)
+    if (aid) this.stats.aid++
+    return u
+  }
+
+  /** Unit u is out of action (its station collapsed or flooded with it inside). */
+  loseUnit(u) {
+    if (u.lost) return
+    this.release(u)
+    u.lost = true
+    u.state = 'lost'
+    u.route = null
+    this.stats.lost++
+  }
+
+  /** Station or hospital b is wrecked: the units waiting in it are lost (those out on a job carry on). Returns how many. */
+  baseLost(b) {
+    let n = 0
+    for (const u of this.units)
+      if (u.home === b && !u.lost && u.state === 'idle') {
+        this.loseUnit(u)
+        n++
+      }
+    return n
+  }
+
+  /** The units at work on incident `key` now, as a work rate per type ({ engine: 2, squad: 1 }: each unit's rate summed). */
+  crews(key) {
+    const out = {}
+    const inc = this.incidents.get(key)
+    if (inc) for (const u of inc.units) if (u.state === 'onscene') out[u.type] = (out[u.type] ?? 0) + u.rate
+    return out
+  }
+
+  /** Send unit u to incident inc now; false if it can't get there. */
+  send(u, inc) {
+    if (u.job) u.job.units.delete(u)
+    u.job = null
+    if (!this.go(u, inc.b, this.time, 'enroute')) return false
+    u.job = inc
+    inc.units.add(u)
+    this.stats.dispatched++
+    return true
+  }
+
+  /**
+   * Bring the response up to time t (s). incidents: the simulation's current
+   * list; one that has gone (put out, everyone out) is closed and its units sent
+   * on.
+   */
+  update(t, incidents) {
+    this.router.setTime(t)
+    // incidents: open the new, close the finished
+    const seen = new Set()
+    for (const x of incidents) {
+      seen.add(x.key)
+      let inc = this.incidents.get(x.key)
+      if (!inc) this.incidents.set(x.key, (inc = { ...x, opened: t, units: new Set(), first: null }))
+      inc.need = x.need
+      inc.priority = x.priority
+    }
+    for (const [key, inc] of this.incidents) {
+      if (seen.has(key)) continue
+      for (const u of [...inc.units]) this.release(u)
+      if (inc.first == null) this.stats.unreached++
+      this.incidents.delete(key)
+    }
+    // the streets changed: units on the move take the new best way
+    const rerouted = this.roads.version !== this.version
+    this.version = this.roads.version
+    for (const u of this.units) this.advance(u, t, rerouted)
+    this.time = t
+  }
+
+  // ------------------------------------------------------------------ moving
+
+  /** Where unit u is at time t: the cell of its route it has reached. */
+  cellAt(u, t) {
+    const R = u.route
+    if (!R) return u.cell
+    let i = 0
+    while (i + 1 < R.cells.length && R.times[i + 1] <= t) i++
+    return R.cells[i]
+  }
+
+  /**
+   * A route from unit u's cell at time t to wherever field f leads (its source):
+   * { cells, times } with the time each cell is reached, or null if f can't
+   * reach the unit. A unit standing at a building starts from that building's
+   * best door; one outside the district from the best open edge road.
+   */
+  routeTo(u, f, t, depart = t) {
+    const R = this.router
+    let c = u.cell
+    if (u.state === 'outside' || c < 0) {
+      let best = Infinity
+      c = -1
+      for (const e of R.openEdges(f.mode))
+        if (f.time[e] < best) {
+          best = f.time[e]
+          c = e
+        }
+    } else if (!(f.time[c] < Infinity) && u.home && u.state === 'idle') c = R.toBuilding(f, u.home).cell
+    if (c < 0 || !(f.time[c] < Infinity)) return null
+    const T = f.time[c]
+    const cells = []
+    const times = []
+    for (let k = c; k >= 0; k = f.from[k]) {
+      cells.push(k)
+      times.push(depart + (T - f.time[k]))
+    }
+    return { cells, times }
+  }
+
+  /** Seconds unit u needs to reach the source of field f from where it is now (turnout included). */
+  eta(u, f) {
+    const R = this.router
+    const turnout = u.state === 'idle' && !u.aid && u.cell === this.homeCell(u) ? TURNOUT[u.type] : 0
+    if (u.state === 'outside') {
+      let best = Infinity
+      for (const e of R.openEdges(f.mode)) best = Math.min(best, f.time[e])
+      return best + turnout
+    }
+    let c = u.cell
+    let T = c >= 0 ? f.time[c] : Infinity
+    if (!(T < Infinity) && u.home && u.state === 'idle') T = R.toBuilding(f, u.home).time
+    return T + turnout
+  }
+
+  homeCell(u) {
+    return u.homeCell ?? (u.homeCell = u.cell)
+  }
+
+  /** Send unit u to building b, leaving at t (after turnout if it's waiting at its station). */
+  go(u, b, t, state) {
+    const f = this.router.fieldFrom(MODE[u.type], b)
+    const turnout = u.state === 'idle' && !u.aid && u.cell === this.homeCell(u) ? TURNOUT[u.type] : 0
+    const r = this.routeTo(u, f, t, t + turnout)
+    if (!r) return false
+    if (u.state === 'outside') u.entered = t
+    u.route = r
+    u.target = b
+    u.state = state
+    u.until = r.times[r.times.length - 1]
+    return true
+  }
+
+  /** Unit u has no job any more: back to base (aid crews wait where they are). */
+  release(u) {
+    if (u.job) u.job.units.delete(u)
+    u.job = null
+    if (u.lost) return
+    if (u.load > 0) return // still carrying people: it finishes the trip
+    if (u.aid || !u.home) {
+      u.state = 'idle'
+      u.route = null
+      return
+    }
+    if (!this.go(u, u.home, this.time, 'return')) {
+      u.state = 'idle'
+      u.route = null
+    }
+  }
+
+  /** Run unit u's clock forward to t. */
+  advance(u, t, rerouted) {
+    for (let guard = 0; guard < 8; guard++) {
+      if (u.state === 'lost' || u.state === 'outside') return
+      if (u.route) u.cell = this.cellAt(u, Math.min(t, u.until))
+      if (rerouted && u.route && u.target && u.until > t) {
+        // the best way to the same place on the streets as they are now, from where the unit is
+        const r = this.routeTo(u, this.router.fieldFrom(MODE[u.type], u.target), t, Math.max(t, u.route.times[0]))
+        if (r) {
+          u.route = r
+          u.until = r.times[r.times.length - 1]
+        } else if (u.state !== 'transport') {
+          // cut off on the way: it drops this job
+          const inc = u.job
+          this.release(u)
+          if (inc) inc.blocked = t
+        }
+        rerouted = false
+      }
+      if (u.until > t) return
+      const at = u.until
+      switch (u.state) {
+        case 'enroute': {
+          u.route = null
+          const inc = u.job
+          if (!inc) {
+            this.release(u)
+            break
+          }
+          if (inc.first == null) {
+            inc.first = at
+            this.stats.responses.push(at - inc.opened)
+          }
+          if (CARRY[u.type]) {
+            const n = this.hooks.board ? this.hooks.board(u.type, inc.b, CARRY[u.type]) : 0
+            if (n > 0) {
+              u.load = n
+              u.state = 'loading'
+              u.until = at + LOAD[u.type]
+            } else this.release(u)
+          } else {
+            u.state = 'onscene'
+            u.until = Infinity
+          }
+          break
+        }
+        case 'loading': {
+          // off to the nearest place that takes them
+          const f = this.nearestDestination(u)
+          if (!f || !this.go(u, f.b, at, 'transport')) {
+            // nowhere to take them: they stay where they are (dest null)
+            this.hooks.land?.(u.type, u.load, null, u.job?.b)
+            u.load = 0
+            this.release(u)
+            break
+          }
+          u.dest = f.b
+          break
+        }
+        case 'transport': {
+          u.route = null
+          u.state = 'handover'
+          u.until = at + HANDOVER[u.type]
+          break
+        }
+        case 'handover': {
+          this.hooks.land?.(u.type, u.load, u.dest, u.job?.b)
+          u.load = 0
+          u.dest = null
+          // straight back for more if the incident is still open and short of help
+          const inc = u.job
+          if (inc && this.incidents.has(inc.key) && this.go(u, inc.b, at, 'enroute')) break
+          this.release(u)
+          break
+        }
+        case 'return': {
+          u.route = null
+          u.state = 'idle'
+          u.until = 0
+          u.cell = this.homeCell(u)
+          return
+        }
+        default:
+          return
+      }
+    }
+  }
+
+  /** The closest place unit u can take its people: { b, field } or null. */
+  nearestDestination(u) {
+    const list = this.hooks.destinations ? this.hooks.destinations(u.type) : []
+    let best = null
+    let bt = Infinity
+    for (const b of list) {
+      const f = this.router.fieldFrom(MODE[u.type], b)
+      const T = u.cell >= 0 ? f.time[u.cell] : Infinity
+      if (T < bt) {
+        bt = T
+        best = { b }
+      }
+    }
+    return best
+  }
+
+  /** For the report: response times and what the response couldn't do. */
+  summary() {
+    const r = [...this.stats.responses].sort((a, b) => a - b)
+    const pct = (p) => (r.length ? r[Math.min(r.length - 1, Math.floor(p * r.length))] : null)
+    let open = 0
+    for (const inc of this.incidents.values()) if (inc.first == null) open++
+    return { dispatched: this.stats.dispatched, reached: r.length, median: pct(0.5), p90: pct(0.9), worst: r.length ? r[r.length - 1] : null, neverReached: this.stats.unreached + open, lost: this.stats.lost, aid: this.stats.aid }
+  }
+}
