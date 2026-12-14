@@ -41,6 +41,7 @@ import { hazardForecast, CG_SHARE } from './stormHazards.js'
 import { StormRun } from './stormRun.js'
 import { ShadowRuns } from './stormShadow.js'
 import { typhoonReport, PEOPLE_UPGRADES } from './stormReport.js'
+import { responseReport } from './responseReport.js'
 import { QuakeSim, demand, mediansFor, damageProbs, collapseProb, cellOfBuilding, soilName, rockPgaAt, withGeometry, quakeAzimuth, shapeOf, dsFromD, compass, groundPeriod, buildingPeriod, resonance, softStoreyOf, STAGING_SAVES } from './quakeSim.js'
 import { siteDistances } from './quakePhysics.js'
 
@@ -2055,7 +2056,7 @@ export class Game {
       const t = this.flood.time
       sh.report(t).then((S) => {
         if (this.shadows !== sh || this.phase !== 'results') return
-        this.results = { ...this.results, report: this.stormReport(S) }
+        this.results = { ...this.results, report: this.stormReport(S), response: this.responseResults(S) }
         this.stopShadows()
         this.emit()
       })
@@ -2262,7 +2263,26 @@ export class Game {
       lessons,
       prep: this.quake && this.shadow ? this.prepEffect(T, this.quake.deathsByCause) : null,
       report: this.run ? this.stormReport(this.shadows ? undefined : null) : null,
+      response: this.responseResults(this.shadows ? undefined : null),
     }
+  }
+
+  /**
+   * The response's part of the report (responseReport.js), next to the unprepared
+   * run: the quake's shadow, or the typhoon's `none` run (S, as for stormReport).
+   */
+  responseResults(S) {
+    const sim = this.run ?? this.quake
+    if (!sim?.ops) return null
+    const stations = this.city.buildings.filter((b) => b.type === 'fire' && !b.removed).length
+    if (this.quake) {
+      this.stepShadow(this.quake.time)
+      const of = (q) => ({ ops: q.ops.summary(), rescued: q.crewRescued, carried: q.carried, avoidable: q.deathsByCause.trapped + q.deathsByCause.injuries + q.deathsByCause.fire })
+      return responseReport({ disaster: 'quake', real: of(this.quake), without: this.shadow?.ops ? of(this.shadow) : null, stations })
+    }
+    this.realSummary ??= this.run.summary()
+    const of = (X) => (X?.response ? { ops: X.response, rescued: X.rescued } : null)
+    return responseReport({ disaster: 'typhoon', real: of(this.realSummary), without: S === undefined ? undefined : of(S?.none), stations })
   }
 
   /**

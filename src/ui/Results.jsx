@@ -56,6 +56,7 @@ export default function Results({ s, game }) {
 
         {r.prep && <PrepComparison r={r} p={r.prep} />}
         {r.report && <TyphoonCompare r={r} rep={r.report} progress={s.prepProgress} />}
+        {r.response && <ResponseReport rr={r.response} />}
 
         <div className="mt-5 grid gap-4 sm:grid-cols-2">
           <div>
@@ -199,7 +200,7 @@ function PrepComparison({ r, p }) {
           {p.rows.map((m) => (
             <tr key={m.key} className="border-t border-slate-800 text-slate-300">
               <td className="py-1">{m.label}</td>
-              <td className="hidden py-1 text-right font-mono sm:table-cell">{m.key === 'warning' || m.key === 'gas' ? 'city-wide' : fmtInt(m.count)}</td>
+              <td className="hidden py-1 text-right font-mono sm:table-cell">{m.key === 'warning' || m.key === 'gas' || m.key === 'response' ? 'city-wide' : fmtInt(m.count)}</td>
               <td className="hidden py-1 text-right font-mono sm:table-cell">{m.spent > 0 ? fmtMoney(m.spent) : '—'}</td>
               <td className="py-1 text-right font-mono text-emerald-300">{approxPeople(Math.max(0, m.lives))}</td>
               <td className="py-1 text-right font-mono">{m.loss > 0.005 ? fmtMoney(m.loss) : '—'}</td>
@@ -209,6 +210,63 @@ function PrepComparison({ r, p }) {
       </table>
       <p className="mt-1.5 text-[11px] leading-snug text-slate-500">
         "Unprepared" is the same earthquake run on the city as it was generated, alongside this one. That run has no people in the street, so it reuses this run's outdoor deaths. The split between measures is an estimate: building measures are taken away again in the damage model, facades are judged from the street deaths that unanchored facades caused, and early warning and gas valves by their effect in the simulation.
+      </p>
+    </div>
+  )
+}
+
+/**
+ * The response (responseReport.js): response times, what no unit reached, vehicles lost,
+ * facilities cut off, what the crews did, next to the unprepared city where there is one.
+ */
+function ResponseReport({ rr }) {
+  const better = (x) => x.without != null && Math.abs(x.you - x.without) > 1e-6 && (x.lower ? x.you < x.without : x.you > x.without)
+  const worse = (x) => x.without != null && Math.abs(x.you - x.without) > 1e-6 && !better(x)
+  return (
+    <div className="mt-5">
+      <h3 className="mb-2 text-xs font-semibold tracking-wider text-slate-400 uppercase">The response</h3>
+      <table className="w-full text-[12px]">
+        <thead>
+          <tr className="text-left text-[11px] text-slate-500 uppercase">
+            <th className="py-1 font-medium" />
+            <th className="py-1 text-right font-medium">This run</th>
+            {(rr.compared || rr.pending) && <th className="py-1 text-right font-medium">Unprepared</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {rr.rows.map((x) => (
+            <tr key={x.label} className="border-t border-slate-800 text-slate-300">
+              <td className="py-1">{x.label}</td>
+              <td className={`py-1 text-right font-mono ${better(x) ? 'text-emerald-300' : worse(x) ? 'text-orange-300' : ''}`}>{x.text}</td>
+              {(rr.compared || rr.pending) && <td className="py-1 text-right font-mono text-slate-400">{rr.pending ? '…' : x.withoutText}</td>}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {rr.cut.length > 0 && (
+        <div className="mt-2 text-[12px] text-slate-400">
+          Cut off:{' '}
+          {rr.cut.map((c, i) => (
+            <span key={c.id}>
+              {i > 0 && ' · '}
+              <span className="text-slate-200">{c.name}</span> {c.hours < 1 ? `${Math.round(c.hours * 60)} min` : `${c.hours.toFixed(1)} h`}
+              {c.still ? ' (still)' : ''}
+            </span>
+          ))}
+        </div>
+      )}
+      {rr.lessons.length > 0 && (
+        <ul className="mt-2 space-y-1.5">
+          {rr.lessons.map((l, i) => (
+            <li key={i} className="flex gap-2 text-[13px] leading-snug text-slate-300">
+              <span className="text-sky-400">›</span>
+              {l}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-1.5 text-[11px] leading-snug text-slate-500">
+        Times run from the call to the first unit arriving. "Unprepared" is the same disaster on the city as it was generated, with its own response: it shows what your preparations changed for the crews.
       </p>
     </div>
   )
