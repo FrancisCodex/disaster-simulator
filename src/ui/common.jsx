@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { fmtInt, fmtMoney } from '../engine/math.js'
+import { fmtInt, fmtMoney, fmtPeople } from '../engine/math.js'
 import { resonanceAt } from '../engine/quakeSim.js'
 
 function readOpen(id, fallback) {
@@ -204,10 +204,10 @@ export function BuildingPanel({ info, title = 'Building', onClose }) {
       <Row k="Structure" v={info.construction} />
       <Row k="Built" v={info.era} />
       <Row k="Floor area" v={`${fmtInt(info.area)} m²`} />
-      {info.residents > 0 && <Row k="Residents" v={fmtInt(info.residents)} />}
-      <Row k="People inside at start" v={fmtInt(info.present)} />
+      {info.residents > 0 && <Row k="Residents" v={fmtPeople(info.residents)} />}
+      <Row k="People inside at start" v={fmtPeople(info.present)} />
       {info.beds && <Row k="Hospital beds" v={fmtInt(info.beds)} />}
-      {info.capacity && <Row k="Shelter capacity" v={fmtInt(info.capacity)} />}
+      {info.capacity && <Row k="Shelter capacity" v={fmtPeople(info.capacity)} />}
       <Row k="Value" v={fmtMoney(info.value)} />
       <Row k="Ground" v={info.soil} />
       <Row k="Floor above riverbank" v={`${info.aboveBank.toFixed(1)} m${info.elevated ? ' (elevated)' : ''}`} accent={info.aboveBank < 1.5 ? 'text-orange-300' : undefined} />
@@ -257,11 +257,11 @@ export function BuildingPanel({ info, title = 'Building', onClose }) {
           {'depthIn' in s && <Row k="Water inside" v={`${s.depthIn.toFixed(2)} m (max ${s.maxIn.toFixed(2)})`} accent={s.depthIn > 1 ? 'text-red-400' : undefined} />}
           {'depthOut' in s && <Row k="Street water" v={`${s.depthOut.toFixed(2)} m · ${s.velocity.toFixed(1)} m/s`} />}
           {s.collapsed && 'depthIn' in s && <Row k="Structure" v="Swept away" accent="text-red-400" />}
-          <Row k="People inside" v={fmtInt(s.present)} />
-          {s.evacuated > 0 && <Row k="Evacuated" v={fmtInt(s.evacuated)} accent="text-sky-300" />}
-          {s.trapped > 0.5 && <Row k="Trapped" v={fmtInt(s.trapped)} accent="text-orange-300" />}
-          {s.injured > 0.5 && <Row k="Injured" v={fmtInt(s.injured)} accent="text-amber-300" />}
-          <Row k="Deaths" v={fmtInt(s.dead)} accent={s.dead >= 1 ? 'text-red-400' : undefined} />
+          <Row k="People inside" v={fmtPeople(s.present)} />
+          {s.evacuated > 0 && <Row k="Evacuated" v={fmtPeople(s.evacuated)} accent="text-sky-300" />}
+          {s.trapped > 0.5 && <Row k="Trapped" v={fmtPeople(s.trapped)} accent="text-orange-300" />}
+          {s.injured > 0.5 && <Row k="Injured" v={fmtPeople(s.injured)} accent="text-amber-300" />}
+          <Row k="Deaths" v={fmtPeople(s.dead)} accent={s.dead >= 1 ? 'text-red-400' : undefined} />
         </div>
       )}
     </div>

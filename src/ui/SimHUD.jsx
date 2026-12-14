@@ -2,7 +2,7 @@ import { SPEEDS } from '../engine/config.js'
 import { useMemo, useState } from 'react'
 import { Stat, BuildingPanel, Sheet } from './common.jsx'
 import { useIsMobile } from './useIsMobile.js'
-import { fmtInt, fmtMoney } from '../engine/math.js'
+import { fmtInt, fmtMoney, fmtPeople } from '../engine/math.js'
 import { SignalChip } from './TyphoonScenario.jsx'
 import LensPanel from './LensPanel.jsx'
 import { buildFeed } from './news.js'
@@ -214,7 +214,7 @@ function Situation({ s }) {
         {flood.sea && <SeaNow sea={flood.sea} />}
         {s.sim.shelters && (s.sim.shelters.cap > 0 || s.sim.shelters.sheltered > 0) && (
           <div className="mt-1 text-xs text-slate-400">
-            ⛺ {fmtInt(s.sim.shelters.sheltered)} in shelters of {fmtInt(s.sim.shelters.cap)} places
+            ⛺ {fmtPeople(s.sim.shelters.sheltered)} in shelters of {fmtPeople(s.sim.shelters.cap)} places
             {s.sim.shelters.crowded && <span className="text-orange-300"> · overcrowded</span>}
           </div>
         )}
@@ -281,19 +281,19 @@ function StatGrid({ s }) {
   return (
     <>
     <div className="grid grid-cols-2 gap-1.5">
-      <Stat label="Deaths" value={fmtInt(T.dead)} tone={T.dead >= 1 ? 'text-red-400' : 'text-white'} sub={`of ${fmtInt(s.sim.population)}`} />
-      <Stat label="Injured" value={fmtInt(T.injured)} tone="text-amber-300" />
+      <Stat label="Deaths" value={fmtPeople(T.dead)} tone={T.dead >= 1 ? 'text-red-400' : 'text-white'} sub={`of ${fmtPeople(s.sim.population)}`} />
+      <Stat label="Injured" value={fmtPeople(T.injured)} tone="text-amber-300" />
       {quake ? (
         <>
-          <Stat label="Trapped" value={fmtInt(T.trapped)} tone={T.trapped >= 1 ? 'text-orange-300' : 'text-white'} sub={`${fmtInt(T.rescued)} rescued`} />
-          <Stat label="Awaiting care" value={fmtInt(T.critUntreated)} tone={T.critUntreated >= 1 ? 'text-orange-300' : 'text-white'} sub={`${fmtInt(T.treated)} treated`} />
+          <Stat label="Trapped" value={fmtPeople(T.trapped)} tone={T.trapped >= 1 ? 'text-orange-300' : 'text-white'} sub={`${fmtPeople(T.rescued)} rescued`} />
+          <Stat label="Awaiting care" value={fmtPeople(T.critUntreated)} tone={T.critUntreated >= 1 ? 'text-orange-300' : 'text-white'} sub={`${fmtPeople(T.treated)} treated`} />
           <Stat label="Damaged" value={fmtInt(T.damaged)} sub={`${fmtInt(T.destroyed)} destroyed`} />
           <Stat label="Burning" value={fmtInt(T.burning)} tone={T.burning ? 'text-orange-400' : 'text-white'} />
         </>
       ) : (
         <>
-          <Stat label="In danger" value={fmtInt(T.atRisk)} tone={T.atRisk >= 1 ? 'text-orange-300' : 'text-white'} sub="water > 0.5 m inside" />
-          <Stat label="Evacuated" value={fmtInt(T.evacuated)} tone="text-sky-300" sub={`${fmtInt(T.rescued)} by boat`} />
+          <Stat label="In danger" value={fmtPeople(T.atRisk)} tone={T.atRisk >= 1 ? 'text-orange-300' : 'text-white'} sub="water > 0.5 m inside" />
+          <Stat label="Evacuated" value={fmtPeople(T.evacuated)} tone="text-sky-300" sub={`${fmtPeople(T.rescued)} by boat`} />
           <Stat label="Flooded" value={fmtInt(T.flooded)} sub="buildings" />
           <Stat label="Destroyed" value={fmtInt(T.destroyed)} />
         </>
@@ -472,9 +472,9 @@ function MobileSim({ s, view, game, replay, feed }) {
           )}
         </div>
         <div className="panel pointer-events-auto mt-1.5 grid grid-cols-4 gap-1 px-2 py-1.5 text-center">
-          <Mini label="Deaths" value={fmtInt(T.dead)} tone={T.dead >= 1 ? 'text-red-400' : 'text-white'} />
-          <Mini label="Injured" value={fmtInt(T.injured)} tone="text-amber-300" />
-          {quake ? <Mini label="Trapped" value={fmtInt(T.trapped)} tone={T.trapped >= 1 ? 'text-orange-300' : 'text-white'} /> : <Mini label="In danger" value={fmtInt(T.atRisk)} tone={T.atRisk >= 1 ? 'text-orange-300' : 'text-white'} />}
+          <Mini label="Deaths" value={fmtPeople(T.dead)} tone={T.dead >= 1 ? 'text-red-400' : 'text-white'} />
+          <Mini label="Injured" value={fmtPeople(T.injured)} tone="text-amber-300" />
+          {quake ? <Mini label="Trapped" value={fmtPeople(T.trapped)} tone={T.trapped >= 1 ? 'text-orange-300' : 'text-white'} /> : <Mini label="In danger" value={fmtPeople(T.atRisk)} tone={T.atRisk >= 1 ? 'text-orange-300' : 'text-white'} />}
           <Mini label="Destroyed" value={fmtInt(T.destroyed)} />
         </div>
       </div>

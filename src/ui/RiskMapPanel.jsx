@@ -1,5 +1,5 @@
 import { DEPTH_BANDS } from '../engine/floodMap.js'
-import { fmtInt } from '../engine/math.js'
+import { fmtInt, fmtPeople } from '../engine/math.js'
 
 const rgb = (c) => `rgb(${c.join(',')})`
 const signed = (v) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)} m`
@@ -116,7 +116,7 @@ export default function RiskMapPanel({ s, game, compact = false }) {
               <div className="text-[10px] text-slate-400">buildings flooded inside</div>
             </div>
             <div className="rounded bg-slate-800/60 px-1 py-1">
-              <div className={`font-mono text-sm ${M.peopleWet ? 'text-orange-300' : 'text-slate-200'}`}>{fmtInt(M.peopleWet)}</div>
+              <div className={`font-mono text-sm ${M.peopleWet ? 'text-orange-300' : 'text-slate-200'}`}>{fmtPeople(M.peopleWet)}</div>
               <div className="text-[10px] text-slate-400">people in them</div>
             </div>
           </div>

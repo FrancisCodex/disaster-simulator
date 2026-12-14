@@ -16,7 +16,7 @@
 
 import { CONSTRUCTION } from './config.js'
 import { PLAN_ACTIONS } from './evacPlan.js'
-import { fmtInt } from './math.js'
+import { fmtInt, fmtPeople, people } from './math.js'
 
 // what each spending key counts towards
 export const TY_PILLAR = {
@@ -71,7 +71,7 @@ const DEBRIS_CREW = 100 // tonnes a loader-and-truck crew hauls in a day
 
 const sumOf = (o, keys) => keys.reduce((a, k) => a + (o[k] || 0), 0)
 const pct = (x) => `${Math.round(x * 100)}%`
-const approx = (n) => (n < 0.5 ? '0' : `~${fmtInt(n)}`)
+const approx = (n) => (people(n) < 0.5 ? '0' : `~${fmtPeople(n)}`)
 const hours = (h) => `${h.toFixed(h < 10 ? 1 : 0)} h`
 const crewDays = (n) => `~${n} crew-day${n === 1 ? '' : 's'}`
 const homelessOf = (S) => S.uninhabitable.destroyed + S.uninhabitable.roof + S.uninhabitable.flood
@@ -166,7 +166,7 @@ export function typhoonReport(ctx) {
     rows.push(row('Died at home or at work', (S) => W(S).home, approx))
     rows.push(row('Died in shelters', (S) => W(S).shelter, approx, { hide: (a, b) => a < 0.5 && b < 0.5 }))
     rows.push(row('Died on the move (wading, outdoors)', (S) => W(S).move, approx))
-    rows.push(row('Person-hours in overcrowded shelters', (S) => S.crowdHours, (v) => fmtInt(v), { hide: (a, b) => a < 1 && b < 1 }))
+    rows.push(row('Person-hours in overcrowded shelters', (S) => S.crowdHours, (v) => fmtPeople(v), { hide: (a, b) => a < 1 && b < 1 }))
     const steps = R.steps.map((s) => `${PLAN_ACTIONS[s.action].name}: ${whenOf(R, s.t)}`)
     const lessons = []
     const late = ZONES.filter(([z]) => R.zonePeople[z] && R.marks[z] != null && (R.zoneShare[z] ?? 0) < 0.5)
@@ -216,12 +216,12 @@ export function typhoonReport(ctx) {
       row('Peak sea above normal', (S) => S.water.seaMax ?? 0, (v) => `${v.toFixed(1)} m`, { hide: () => false }),
       row('Buildings reached by seawater', (S) => S.water.seaBuildings, fmtInt),
       row('Storm-surge deaths', (S) => S.causes.surge || 0, approx),
-      row('Residents resettled out of the danger zone', (S) => S.resettled, fmtInt, { lower: false, hide: (a) => !a }),
+      row('Residents resettled out of the danger zone', (S) => S.resettled, fmtPeople, { lower: false, hide: (a) => !a }),
     ]
     const lessons = []
     const sea = R.water.seaMax ?? 0
     lessons.push(sea > ctx.shoreRise ? `The sea rose ${sea.toFixed(1)} m, above the ${ctx.shoreRise.toFixed(1)} m beachfront: only walls, raised ground or being somewhere else keep seawater out at that height.` : `The sea stayed below the ${ctx.shoreRise.toFixed(1)} m beachfront this time.`)
-    if (R.resettled) lessons.push(`${fmtInt(R.resettled)} people were resettled out of the danger zone. That saves lives, but after Haiyan fewer than two-thirds of the far-away resettlement homes were lived in: people need to be near their work (and fishing families near the sea).`)
+    if (R.resettled) lessons.push(`${fmtPeople(R.resettled)} people were resettled out of the danger zone. That saves lives, but after Haiyan fewer than two-thirds of the far-away resettlement homes were lived in: people need to be near their work (and fishing families near the sea).`)
     sections.push({ key: 'coast', title: 'Coast & storm surge', rows: rows.filter(Boolean), lessons })
   }
 
@@ -261,21 +261,21 @@ export function typhoonReport(ctx) {
     const homeless = homelessOf
     const lepto = (S) => [S.waded * LEPTO[0], S.waded * LEPTO[1]]
     const rows = [
-      row('People whose homes are unlivable', homeless, fmtInt),
-      row('…homes destroyed (months to rebuild)', (S) => S.uninhabitable.destroyed, fmtInt),
-      row('…roof gone (weeks, once materials arrive)', (S) => S.uninhabitable.roof, fmtInt),
-      row('…flooded over 0.5 m (1–3 weeks of clean-up)', (S) => S.uninhabitable.flood, fmtInt),
-      row('Shelter space at 3.5 m² a person', (S) => S.shelterCap, fmtInt, { lower: false }),
+      row('People whose homes are unlivable', homeless, fmtPeople),
+      row('…homes destroyed (months to rebuild)', (S) => S.uninhabitable.destroyed, fmtPeople),
+      row('…roof gone (weeks, once materials arrive)', (S) => S.uninhabitable.roof, fmtPeople),
+      row('…flooded over 0.5 m (1–3 weeks of clean-up)', (S) => S.uninhabitable.flood, fmtPeople),
+      row('Shelter space at 3.5 m² a person', (S) => S.shelterCap, fmtPeople, { lower: false }),
       row('Road sections blocked by fallen trees', (S) => S.wind.roads, (v) => `${fmtInt(v)} (${crewDays(Math.ceil(v / ROAD_CREW))})`),
       row('Debris to clear', (S) => S.debris, (v) => `${fmtInt(v)} t (${crewDays(Math.ceil(v / DEBRIS_CREW))})`),
-      row('People who waded through floodwater', (S) => S.waded, fmtInt),
-      row('Expected leptospirosis cases', (S) => lepto(S)[1], (v) => (v < 0.5 ? 'none expected' : `${fmtInt(v / 4)}–${fmtInt(v)}`)),
+      row('People who waded through floodwater', (S) => S.waded, fmtPeople),
+      row('Expected leptospirosis cases', (S) => lepto(S)[1], (v) => (people(v) < 0.5 ? 'none expected' : `${fmtPeople(v / 4)}–${fmtPeople(v)}`)),
     ]
     const lessons = []
     const h = homeless(R)
-    if (h > R.shelterCap && h > 0) lessons.push(`${fmtInt(h - R.shelterCap)} more people need a roof than the shelters hold at the Sphere standard. Schools fill the gap in the Philippines, but DepEd limits that to 15 days: rebuilding has to start fast.`)
+    if (h > R.shelterCap && h > 0) lessons.push(`${fmtPeople(h - R.shelterCap)} more people need a roof than the shelters hold at the Sphere standard. Schools fill the gap in the Philippines, but DepEd limits that to 15 days: rebuilding has to start fast.`)
     const L = lepto(R)
-    if (L[1] >= 1) lessons.push(`Wading through floodwater spreads leptospirosis: expect ${fmtInt(L[0])}–${fmtInt(L[1])} cases in the weeks after, and ${L[1] * LEPTO_CFR < 1 ? 'possibly a death' : `up to ~${fmtInt(L[1] * LEPTO_CFR)} deaths`} without treatment. Doxycycline for everyone who waded prevents most of them (after Ondoy, cases rose five-fold).`)
+    if (L[1] >= 1) lessons.push(`Wading through floodwater spreads leptospirosis: expect ${fmtPeople(L[0])}–${fmtPeople(L[1])} cases in the weeks after, and ${L[1] * LEPTO_CFR < 1 ? 'possibly a death' : `up to ~${fmtInt(L[1] * LEPTO_CFR)} deaths`} without treatment. Doxycycline for everyone who waded prevents most of them (after Ondoy, cases rose five-fold).`)
     const byClass = Object.entries(R.lossByClass).sort((a, b) => b[1] - a[1])
     const total = byClass.reduce((s, [, v]) => s + v, 0)
     if (total > 0) lessons.push(`Damage by building type: ${byClass.slice(0, 3).map(([c, v]) => `${CONSTRUCTION[c]?.name.toLowerCase() ?? c} ${pct(v / total)}`).join(', ')}.`)

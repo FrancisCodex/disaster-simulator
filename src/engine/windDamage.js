@@ -22,7 +22,7 @@
 
 import { GRID, CELL_ROAD, CELL_RIVER, CELL_PARK, CELL_POND, CONSTRUCTION, BUILDING_TYPES, WIND, WIND_BETA, roofKind, METAL_ROOF, SLAB_COLLAPSE, TREE_WIND, POLE_WIND, GRID_WIND, STREET_POLE_WIND, WIND_MEASURES } from './config.js'
 import { idx } from './cityGen.js'
-import { normCdf, clamp, smoothstep, Rng } from './math.js'
+import { normCdf, clamp, smoothstep, Rng, fmtPeople } from './math.js'
 import { fieldAt, GUST_LAND } from './typhoonPhysics.js'
 import { TREE, POLE } from './roadState.js'
 import { MISSILES, takeOffSpeed, flightAt, hitChance, GLASS_E50, GLASS_BETA } from './debrisFlight.js'
@@ -305,7 +305,7 @@ export class WindDamage {
       this.events.push({ t: this.time, damage: b.id, ds: 2, roof: 'lost' })
       if (b.type === 'shelter' && is && !is.roofless) {
         is.roofless = true
-        this.log(`An evacuation shelter has lost its roof: ${Math.round(is.present)} evacuees must move to another one, through the storm.`, 'bad')
+        this.log(`An evacuation shelter has lost its roof: ${fmtPeople(is.present)} evacuees must move to another one, through the storm.`, 'bad')
       }
       if (b.type === 'hospital' && is && !is.offline) {
         is.offline = true

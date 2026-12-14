@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { fmtInt, fmtMoney } from '../engine/math.js'
+import { fmtInt, fmtMoney, fmtPeople, approxPeople, people } from '../engine/math.js'
 import { GitHubMark } from './RepoCredit.jsx'
 import { REPO_URL, ISSUES_URL } from './links.js'
 
@@ -34,7 +34,7 @@ export default function Results({ s, game }) {
             <div className="text-xs tracking-wider text-slate-400 uppercase">Disaster report — {s.city.name}</div>
             <h2 className="text-xl font-bold text-white sm:text-2xl">{d === 'quake' ? `M${s.level.M.toFixed(1)} earthquake${s.level.title ? ` · ${s.level.title}` : ''}` : s.level.title}</h2>
             <div className="text-sm text-slate-400">
-              {s.city.typeName} · {r.hours.toFixed(1)} hours simulated · {fmtInt(r.pop)} people in the district
+              {s.city.typeName} · {r.hours.toFixed(1)} hours simulated · {fmtPeople(r.pop)} people in the district
             </div>
           </div>
           <div className="text-center">
@@ -44,14 +44,14 @@ export default function Results({ s, game }) {
         </div>
 
         <div className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <Big label="Deaths" value={fmtInt(r.dead)} tone="text-red-400" sub={`${(r.rate * 100).toFixed(r.rate < 0.001 ? 3 : 2)}% of people`} />
-          <Big label="Injured" value={fmtInt(r.injured)} tone="text-amber-300" />
-          <Big label="Displaced" value={fmtInt(r.displaced)} tone="text-sky-300" sub="lost their homes" />
+          <Big label="Deaths" value={fmtPeople(r.dead)} tone="text-red-400" sub={`${(r.rate * 100).toFixed(r.rate < 0.001 ? 3 : 2)}% of people`} />
+          <Big label="Injured" value={fmtPeople(r.injured)} tone="text-amber-300" />
+          <Big label="Displaced" value={fmtPeople(r.displaced)} tone="text-sky-300" sub="lost their homes" />
           <Big label="Economic loss" value={fmtMoney(r.loss)} tone="text-slate-100" sub={`prep spent ${fmtMoney(r.spent)}`} />
           <Big label={d === 'quake' ? 'Damaged' : 'Flooded'} value={fmtInt(r.damaged)} sub={`of ${fmtInt(r.buildings)} buildings`} />
           <Big label="Destroyed" value={fmtInt(r.destroyed)} />
-          {d === 'quake' ? <Big label="Rescued alive" value={fmtInt(r.rescued)} tone="text-emerald-300" /> : <Big label="Evacuated" value={fmtInt(r.evacuated)} tone="text-emerald-300" />}
-          {d === 'quake' ? <Big label="Still trapped" value={fmtInt(r.trapped)} tone={r.trapped ? 'text-orange-300' : undefined} /> : <Big label="Boat rescues" value={fmtInt(r.rescued)} />}
+          {d === 'quake' ? <Big label="Rescued alive" value={fmtPeople(r.rescued)} tone="text-emerald-300" /> : <Big label="Evacuated" value={fmtPeople(r.evacuated)} tone="text-emerald-300" />}
+          {d === 'quake' ? <Big label="Still trapped" value={fmtPeople(r.trapped)} tone={r.trapped ? 'text-orange-300' : undefined} /> : <Big label="Boat rescues" value={fmtPeople(r.rescued)} />}
         </div>
 
         {r.prep && <PrepComparison r={r} p={r.prep} />}
@@ -64,7 +64,7 @@ export default function Results({ s, game }) {
               <div key={c.label} className="mb-1.5">
                 <div className="flex justify-between text-[13px]">
                   <span className="text-slate-300">{c.label}</span>
-                  <span className="font-mono text-slate-200">{fmtInt(c.value)}</span>
+                  <span className="font-mono text-slate-200">{fmtPeople(c.value)}</span>
                 </div>
                 <div className="mt-0.5 h-1.5 overflow-hidden rounded bg-slate-800">
                   <div className="h-full bg-red-500/80" style={{ width: `${(c.value / maxCause) * 100}%` }} />
@@ -122,6 +122,8 @@ export default function Results({ s, game }) {
 }
 
 const approx = (n) => (n < 0.5 ? '<1' : `~${fmtInt(Math.round(n))}`)
+/** Deaths, as people (estimated for the unprepared run). */
+const countPeople = (n, est) => (est ? approxPeople(n) : fmtPeople(n))
 
 /** Without vs with: one bar for the estimate without preparations, one for what happened. */
 function Versus({ label, without, actual, fmt }) {
@@ -167,7 +169,7 @@ function PrepComparison({ r, p }) {
       <h3 className="mb-2 text-xs font-semibold tracking-wider text-slate-400 uppercase">What your preparations did</h3>
       <div className="mb-2 flex flex-wrap items-baseline gap-x-4 gap-y-1">
         {p.saved.lives >= 0.5 ? (
-          <span className="text-lg font-bold text-emerald-300">{approx(p.saved.lives)} lives saved</span>
+          <span className="text-lg font-bold text-emerald-300">{approxPeople(p.saved.lives)} lives saved</span>
         ) : (
           <span className="text-[13px] text-slate-300">This time the unprepared city came off no worse: chance plays a part in any single quake.</span>
         )}
@@ -179,7 +181,7 @@ function PrepComparison({ r, p }) {
         )}
       </div>
       <div className="grid gap-2 sm:grid-cols-3">
-        <Versus label="Deaths" without={p.without.dead} actual={r.dead} fmt={count} />
+        <Versus label="Deaths" without={p.without.dead} actual={r.dead} fmt={countPeople} />
         <Versus label="Buildings destroyed" without={p.without.destroyed} actual={r.destroyed} fmt={count} />
         <Versus label="Economic loss" without={p.without.loss} actual={r.loss} fmt={(v) => fmtMoney(v)} />
       </div>
@@ -199,7 +201,7 @@ function PrepComparison({ r, p }) {
               <td className="py-1">{m.label}</td>
               <td className="hidden py-1 text-right font-mono sm:table-cell">{m.key === 'warning' || m.key === 'gas' ? 'city-wide' : fmtInt(m.count)}</td>
               <td className="hidden py-1 text-right font-mono sm:table-cell">{m.spent > 0 ? fmtMoney(m.spent) : '—'}</td>
-              <td className="py-1 text-right font-mono text-emerald-300">{approx(Math.max(0, m.lives))}</td>
+              <td className="py-1 text-right font-mono text-emerald-300">{approxPeople(Math.max(0, m.lives))}</td>
               <td className="py-1 text-right font-mono">{m.loss > 0.005 ? fmtMoney(m.loss) : '—'}</td>
             </tr>
           ))}
@@ -239,15 +241,14 @@ function TyphoonCompare({ r, rep, progress }) {
         )}
       </div>
     )
-  const count = (n, est) => (est ? approx(n) : fmtInt(n))
-  const lives = (n) => signed(n, (v) => fmtInt(v))
+  const lives = (n) => signed(people(n), (v) => fmtInt(v))
   const money = (n) => signed(n, fmtMoney)
   return (
     <div className="mt-5">
       <h3 className="mb-2 text-xs font-semibold tracking-wider text-slate-400 uppercase">What your preparations did</h3>
       <div className="mb-2 flex flex-wrap items-baseline gap-x-4 gap-y-1">
         {c.saved.lives >= 0.5 ? (
-          <span className="text-lg font-bold text-emerald-300">{approx(c.saved.lives)} lives saved</span>
+          <span className="text-lg font-bold text-emerald-300">{approxPeople(c.saved.lives)} lives saved</span>
         ) : (
           <span className="text-[13px] text-slate-300">This time the unprepared city came off no worse in lives: chance plays a part in any single storm.</span>
         )}
@@ -259,9 +260,9 @@ function TyphoonCompare({ r, rep, progress }) {
         )}
       </div>
       <div className="grid gap-2 sm:grid-cols-4">
-        <Versus label="Deaths" without={c.without.dead} actual={r.dead} fmt={count} />
+        <Versus label="Deaths" without={c.without.dead} actual={r.dead} fmt={countPeople} />
         <Versus label="Buildings flooded" without={c.without.flooded} actual={r.damaged} fmt={(v) => fmtInt(v)} />
-        {c.without.roofs || rep.roofs ? <Versus label="Roofs torn off" without={c.without.roofs} actual={rep.roofs} fmt={(v) => fmtInt(v)} /> : <Versus label="People in unlivable homes" without={c.without.homeless} actual={rep.homeless} fmt={(v) => fmtInt(v)} />}
+        {c.without.roofs || rep.roofs ? <Versus label="Roofs torn off" without={c.without.roofs} actual={rep.roofs} fmt={(v) => fmtInt(v)} /> : <Versus label="People in unlivable homes" without={c.without.homeless} actual={rep.homeless} fmt={(v) => fmtPeople(v)} />}
         <Versus label="Economic loss" without={c.without.loss} actual={r.loss} fmt={(v) => fmtMoney(v)} />
       </div>
       {c.rows.length > 0 && (

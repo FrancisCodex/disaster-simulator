@@ -1,5 +1,5 @@
 import { DEPTH_BANDS } from '../engine/floodMap.js'
-import { fmtInt } from '../engine/math.js'
+import { fmtPeople } from '../engine/math.js'
 
 const LENSES = [
   ['city', '🗺️', 'City', 'The plain map, no analysis.'],
@@ -113,9 +113,9 @@ export default function LensPanel({ s, game, onClose }) {
           <Vital value={pct(L.flooded)} label="of the city flooded" tone={L.flooded > 0.2 ? 'text-red-400' : L.flooded > 0.05 ? 'text-amber-300' : 'text-slate-100'} />
           <Vital value={pct(L.roadsCut)} label="of streets impassable" tone={L.roadsCut > 0.2 ? 'text-orange-300' : 'text-slate-100'} />
           <Vital value={pct(L.noPower)} label="without power" tone={L.noPower > 0.5 ? 'text-amber-300' : 'text-slate-100'} />
-          <Vital value={fmtInt(L.cutOff)} label="cut off by water" tone={L.cutOff >= 1 ? 'text-orange-300' : 'text-slate-100'} />
-          <Vital value={fmtInt(T.atRisk)} label="in water indoors" tone={T.atRisk >= 1 ? 'text-red-400' : 'text-slate-100'} />
-          <Vital value={fmtInt(T.evacuated)} label="evacuated" tone="text-sky-300" />
+          <Vital value={fmtPeople(L.cutOff)} label="cut off by water" tone={L.cutOff >= 1 ? 'text-orange-300' : 'text-slate-100'} />
+          <Vital value={fmtPeople(T.atRisk)} label="in water indoors" tone={T.atRisk >= 1 ? 'text-red-400' : 'text-slate-100'} />
+          <Vital value={fmtPeople(T.evacuated)} label="evacuated" tone="text-sky-300" />
         </div>
       )}
       {lens !== 'city' && (

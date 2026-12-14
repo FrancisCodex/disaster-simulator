@@ -28,7 +28,7 @@ import {
 } from './config.js'
 import { DEFAULT_PLAN, SUGGESTED_PLAN } from './evacPlan.js'
 import { generateCity, addBuilding, idx, occupancyAt, cityStats, cellToWorld } from './cityGen.js'
-import { Rng, clamp, lerp, smoothstep } from './math.js'
+import { Rng, clamp, lerp, smoothstep, fmtPeople } from './math.js'
 import { World, sheddingFacade } from './world.js'
 import { FloodSim, forecastRiverPeak, GATE_SURGE, GATE_PUMP } from './floodSim.js'
 import { floodMap, depthColor, LENS_GREY } from './floodMap.js'
@@ -792,7 +792,7 @@ export class Game {
     this.world.rebuildBuildings()
     this.world.rebuildStatic()
     this.applyColorMode()
-    this.notify(`Demolished ${BUILDING_TYPES[b.type].name.toLowerCase()}${b.residents ? ` — ${b.residents} residents need new homes` : ''}.`, 'info')
+    this.notify(`Demolished ${BUILDING_TYPES[b.type].name.toLowerCase()}${b.residents ? ` — ${fmtPeople(b.residents)} residents need new homes` : ''}.`, 'info')
   }
 
   paintLevee(e) {
@@ -978,7 +978,7 @@ export class Game {
     this.world.rebuildBuildings()
     this.world.rebuildStatic()
     this.applyColorMode()
-    this.notify(`${targets.length} homes cleared from the danger zone: ${people.toLocaleString()} people to resettle. Build new housing on safe ground for them.`, 'good')
+    this.notify(`${targets.length} homes cleared from the danger zone: ${fmtPeople(people)} people to resettle. Build new housing on safe ground for them.`, 'good')
   }
 
   /** Apply one building measure (a tool, or a city-wide program doing the same job). */
@@ -1324,7 +1324,7 @@ export class Game {
         this.shadow = new QuakeSim(base, this.level, { startHour: settings.startHour, rng: new Rng((settings.seed ^ 0x5bd1e995) >>> 0), seed: settings.seed })
       }
       this.population = this.quake.population
-      this.pushLog(0, `A normal day in ${city.name}. ${stats.present.toLocaleString()} people are in the district…`, 'info')
+      this.pushLog(0, `A normal day in ${city.name}. ${fmtPeople(stats.present)} people are in the district…`, 'info')
     }
     // the street traffic follows the streets the simulation closes
     this.world.life.attachRoads((this.run ?? this.quake).roads)
@@ -2069,10 +2069,10 @@ export class Game {
       if (softDown) lessons.push(`${softDown} building${softDown > 1 ? 's' : ''} with an open shopfront ground floor (a soft storey) collapsed. Bracing just that floor costs a fraction of a full retrofit.`)
       const outdoor = T.outdoorDead - (this.world.life.stats.bridgeDead || 0)
       if (outdoor >= 1 && city.buildings.some((b) => sheddingFacade(b) && !b.facadeAnchored))
-        lessons.push(`${Math.round(outdoor)} people outdoors were killed by falling debris. Anchoring masonry facades, parapets and glass on busy streets stops most of what falls (New Zealand ordered this after Christchurch 2011).`)
-      if (c.trapped >= 1) lessons.push(`${Math.round(c.trapped)} people died trapped under rubble. More fire & rescue stations shorten search-and-rescue times.`)
-      if (c.injuries >= 1) lessons.push(`${Math.round(c.injuries)} people died from injuries that weren't treated in time. Hospitals built to high seismic code stay open when they're needed most.`)
-      if (c.fire >= 1) lessons.push(`Fires killed ${Math.round(c.fire)} people.${this.upgrades.gasShutoff ? '' : ' Seismic gas shut-off valves prevent most post-quake ignitions.'}`)
+        lessons.push(`${fmtPeople(outdoor)} people outdoors were killed by falling debris. Anchoring masonry facades, parapets and glass on busy streets stops most of what falls (New Zealand ordered this after Christchurch 2011).`)
+      if (c.trapped >= 1) lessons.push(`${fmtPeople(c.trapped)} people died trapped under rubble. More fire & rescue stations shorten search-and-rescue times.`)
+      if (c.injuries >= 1) lessons.push(`${fmtPeople(c.injuries)} people died from injuries that weren't treated in time. Hospitals built to high seismic code stay open when they're needed most.`)
+      if (c.fire >= 1) lessons.push(`Fires killed ${fmtPeople(c.fire)} people.${this.upgrades.gasShutoff ? '' : ' Seismic gas shut-off valves prevent most post-quake ignitions.'}`)
       if (!this.upgrades.quakeWarning && dead > 0) lessons.push('An earthquake early-warning system gives people seconds to drop, cover and hold on — cutting deaths and critical injuries.')
       const hosp = city.buildings.filter((b) => b.type === 'hospital')
       const downH = hosp.filter((b) => q.facilityFactor(b) === 0).length
@@ -2111,9 +2111,9 @@ export class Game {
         const other = { high: 'low', low: 'high', rising: 'falling', falling: 'rising' }[this.level.coast.tidePhase]
         if (this.level.coast.tide >= 0.3) lessons.push(`Timing matters: the same storm at ${other} tide would have changed the sea level by up to ${(2 * this.level.coast.tide).toFixed(1)} m. Surge forecasts always add the tide.`)
       }
-      if (c.surge >= 1) lessons.push(`${Math.round(c.surge)} people were killed by the storm surge. Surge is the deadliest part of a typhoon (Haiyan, Nargis): the only safe place is out of its reach, so coastal evacuation has to be finished before the wind makes it impossible. Sea walls, mangrove belts and raised homes buy margin.`)
+      if (c.surge >= 1) lessons.push(`${fmtPeople(c.surge)} people were killed by the storm surge. Surge is the deadliest part of a typhoon (Haiyan, Nargis): the only safe place is out of its reach, so coastal evacuation has to be finished before the wind makes it impossible. Sea walls, mangrove belts and raised homes buy margin.`)
       if (c.drowning >= 1) lessons.push('Most drownings happened in low-rise homes in low-lying areas. Flood walls, elevating homes and earlier evacuation all reduce this.')
-      if (c.evacuation >= 1) lessons.push(`${Math.round(c.evacuation)} people died wading through floodwater. ${this.upgrades.floodWarning ? 'Shelters closer to people help.' : 'An early-warning system gets people out before the streets flood.'}`)
+      if (c.evacuation >= 1) lessons.push(`${fmtPeople(c.evacuation)} people died wading through floodwater. ${this.upgrades.floodWarning ? 'Shelters closer to people help.' : 'An early-warning system gets people out before the streets flood.'}`)
       if (this.flood.stageMax > 0) lessons.push(`The river rose ${this.flood.stageMax.toFixed(1)} m above its banks. Continuous flood walls along the river, dredging and upstream storage help — but walls can fail if overtopped.`)
       if (!city.buildings.some((b) => b.type === 'shelter')) lessons.push('There were no evacuation shelters — evacuees had to leave the area on their own, which is slower.')
       const failedP = this.flood.pumps.filter((p) => p.failed).length
@@ -2135,7 +2135,7 @@ export class Game {
           `${S.roof} buildings lost their roofs and ${S.collapsed} were flattened; ${Math.round((top[1] / (S.roof + S.collapsed)) * 100)}% of them ${CONSTRUCTION[top[0]].name.toLowerCase()}. Roof-to-wall straps, more nails per sheet and storm shutters are the cheapest fixes; for the weakest homes, getting the family out to a shelter at Signal No. 3 is what saves them.`,
         )
       }
-      if (c.wind + c.roof >= 1) lessons.push(`${Math.round(c.wind + c.roof)} people died in buildings that failed in the wind. Most were in light-material homes, as in Haiyan, where the wind and the surge both took the poorest-built homes first.`)
+      if (c.wind + c.roof >= 1) lessons.push(`${fmtPeople(c.wind + c.roof)} people died in buildings that failed in the wind. Most were in light-material homes, as in Haiyan, where the wind and the surge both took the poorest-built homes first.`)
       if (S.glass >= 5) lessons.push(`${S.glass} buildings had windows blown in, many by flying roof sheets from upwind. Once a window goes, the roof is pushed off from inside as well as pulled from outside.`)
       if (S.trees >= 5) lessons.push(`${S.trees} trees came down${S.roads ? `, blocking ${S.roads} road sections` : ''}. Pruning and choosing wind-firm species along main roads and power lines keeps routes open for rescue.`)
       if (!W.gridUp || W.poweredShare() < 1) lessons.push(`${W.gridUp ? `${Math.round((1 - W.poweredShare()) * 100)}% of the city lost power` : 'The whole city lost power'}${this.flood.pumps.some((p) => p.unpowered) ? ', and pump stations without backup generators stopped when they were needed most' : ''}.`)
@@ -2147,7 +2147,7 @@ export class Game {
       if (this.typhoon.flags.inEye) lessons.push('The eye passed over the city. The calm in the eye is the most dangerous moment to go outside: the back eyewall returns within the hour, from the opposite direction.')
       if (!this.upgrades.floodWarning && dead > 0) lessons.push('Pre-emptive evacuation tied to the PAGASA wind signals gets people out of low-lying and light-material homes before the water rises and the roofs go, rather than after.')
     }
-    if (this.relocated > 0) lessons.push(`${this.relocated.toLocaleString()} residents displaced by demolition were never rehoused.`)
+    if (this.relocated > 0) lessons.push(`${fmtPeople(this.relocated)} residents displaced by demolition were never rehoused.`)
     if (!lessons.length) lessons.push('Excellent preparation — the city came through without loss of life.')
     return {
       grade,
