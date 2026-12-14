@@ -143,6 +143,11 @@ Each numbered item is one commit.
 * **4.2 Models** (`responderGeometry` in `assets.js`): a red engine with a roof ladder and lockers, a white rescue truck with a red band, a box ambulance (the Quaternius ambulance when the detailed set is loaded), and an orange inflatable boat with an outboard. Beacons sit just above each model's roof.
 * **4.3 Replay.** Each timeline frame records the units on the map (type, position, heading, moving, lights). Scrubbing back draws that frame's units.
 * **Checked in the browser** (metropolis quake, Ketsana): engines on their way with cars stopped beside them (58 cars pulling over at one moment), two engines parked at a burning house, two staged at the barriers of a block closed by rubble, a boat launched on 0.77 m of floodwater at hour 18, and 11 units drawn from a replay frame. No console errors.
+* **Revised after play-testing.** Drawing units on the simulation's clock made them zoom across the map, and kerb line-ups ran across junctions. Now:
+  * **Driving.** Each drawn vehicle drives itself like a car, accelerating and braking for corners, at 14 m/s times the traffic's pace. It goes from wherever it is to wherever its unit is heading now, using the simulation's own routing, and never jumps. At the fastest speeds it trails behind its unit.
+  * **Pace.** Traffic, people and units all move at the traffic's pace, set by the play speed: 2× at 1 min/s, 3× at 5 min/s, 4× at 15 min/s, 6× at 1 h/s.
+  * **Parking.** One vehicle per 10 m stretch of straight, open kerb, across the street from the road's middle. Never in a junction, on rubble or off the road. A unit drives into its spot and keeps it while parked.
+  * **Smoke.** Units are drawn solid, so smoke and dust in front of them cover them.
 * **Not checked:** the fire going out on screen while the engine is there. Fires go out on the simulation's 60-s steps, so whether it shows depends on the play speed.
 
 ### Phase 5: the player directs the response

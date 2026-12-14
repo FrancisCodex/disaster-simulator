@@ -352,7 +352,7 @@ def rescue_boat():
     for s in (-1, 1):  # grab line along the tube
         M.box((bow_c - stern - 0.3, 0.03, 0.03), ((bow_c + stern) / 2, s * (beam / 2 - tube_r + 0.05), 0.71), 'black')
     # rigid hull and deck
-    M.prism([(stern, 0.2), (bow_c, 0.12), (length / 2 - 0.15, 0.36), (length / 2 - 0.25, 0.45), (stern, 0.45)], beam - 2 * tube_r + 0.1, 'hull')
+    M.prism([(stern, 0.2), (bow_c, 0.14), (bow_c + 0.4, 0.3), (bow_c + 0.35, 0.45), (stern, 0.45)], beam - 2 * tube_r + 0.1, 'hull')
     M.box((length - 0.9, beam - 2 * tube_r - 0.06, 0.04), (-0.25, 0, 0.47), 'grey')
     # console, seat, A-frame with the beacon, outboard
     M.box((0.5, 0.55, 0.6), (0.25, 0, 0.78), 'white', bevel=0.04)
@@ -385,7 +385,7 @@ def export(obj, name):
     print(f'exported {path}  ({tris} triangles)')
 
 
-def preview(objs, path):
+def preview(objs, path, rear=False):
     """A studio render of the line-up, three-quarter view from the front left."""
     scene = bpy.context.scene
     scene.render.engine = 'BLENDER_WORKBENCH'
@@ -416,8 +416,8 @@ def preview(objs, path):
         scene.collection.objects.link(cam)
     cam.data.lens = 50
     centre = sum((o.location for o in objs), Vector()) / len(objs)
-    span = max(6, (max(o.location.y for o in objs) - min(o.location.y for o in objs)) + 8)
-    cam.location = centre + Vector((span * 0.95, -span * 0.75, span * 0.48))
+    span = max(12, (max(o.location.y for o in objs) - min(o.location.y for o in objs)) + 8)
+    cam.location = centre + Vector((span * (-0.95 if rear else 0.95), -span * 0.75, span * 0.48))
     d = (centre + Vector((0, 0, 1.2))) - cam.location
     cam.rotation_euler = d.to_track_quat('-Z', 'Y').to_euler()
     scene.camera = cam
@@ -442,7 +442,7 @@ def main():
         if do_export:
             export(obj, name)
     if prev:
-        preview(objs, prev)
+        preview(objs, prev, rear='--rear' in argv)
 
 
 main()
