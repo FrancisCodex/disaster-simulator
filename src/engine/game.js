@@ -28,6 +28,8 @@ import {
 } from './config.js'
 import { DEFAULT_PLAN, SUGGESTED_PLAN } from './evacPlan.js'
 import { generateCity, addBuilding, idx, occupancyAt, cityStats, cellToWorld } from './cityGen.js'
+import { RUBBLE, SLIDE, POLE } from './roadState.js'
+import { clearHours } from './operations.js'
 import { Rng, clamp, lerp, smoothstep, fmtPeople } from './math.js'
 import { World, sheddingFacade } from './world.js'
 import { FloodSim, forecastRiverPeak, GATE_SURGE, GATE_PUMP } from './floodSim.js'
@@ -381,11 +383,17 @@ export class Game {
     const ops = (this.run ?? this.quake)?.ops
     if (!ops) return null
     const v = ops.view(this.simTime)
-    const name = (b) => (b ? (b.type === 'civic' ? 'City hall' : BUILDING_TYPES[b.type]?.name ?? b.type) : 'outside the district')
+    const name = (b) => (b ? (b.type === 'road' ? 'Blocked road' : b.type === 'civic' ? 'City hall' : BUILDING_TYPES[b.type]?.name ?? b.type) : 'outside the district')
     const at = (k) => (k >= 0 ? { x: cellToWorld(k % GRID), z: cellToWorld(Math.floor(k / GRID)) } : null)
+    const R = ops.roads
+    const roadName = (S) => {
+      const why = new Set(S.cells.map((k) => (R.closed[k] & RUBBLE ? 'rubble' : R.closed[k] & SLIDE ? 'landslide' : R.closed[k] & POLE ? 'fallen pole' : 'fallen tree')))
+      return `${[...why].join(', ')} · ${S.cells.length} × 10 m`
+    }
+    const workLeft = (S) => Math.max(0, S.cells.reduce((h, k) => h + clearHours(R.closed[k]), 0) - S.done)
     const drawn = new Map((this.world.life.respPoses ?? []).map((p) => [p.id, p]))
     return {
-      incidents: v.incidents.map((i) => ({ key: i.key, kind: i.kind, bid: i.b.id, name: name(i.b), x: i.b.cx, z: i.b.cz, people: i.people, waiting: i.waiting, reached: i.reached, need: i.need, have: i.have, hold: i.hold, urgent: i.urgent, types: i.types })),
+      incidents: v.incidents.map((i) => ({ key: i.key, kind: i.kind, bid: typeof i.b.id === 'number' ? i.b.id : null, name: i.kind === 'road' ? roadName(i.section) : name(i.b), cells: i.section ? i.section.cells.length : 0, workHours: i.section ? workLeft(i.section) : 0, x: i.b.cx, z: i.b.cz, people: i.people, waiting: i.waiting, reached: i.reached, need: i.need, have: i.have, hold: i.hold, urgent: i.urgent, types: i.types })),
       units: v.units.map((u) => {
         const p = drawn.get(u.id)
         return { id: u.id, type: u.type, state: u.state, home: name(u.home), aid: u.aid, job: u.job, target: u.target ? name(u.target) : null, eta: u.eta, load: u.load, ...(p ? { x: p.x, z: p.z } : at(u.cell)) }

@@ -19,18 +19,43 @@
 // Times and capacities are first estimates; see docs/operations-update-plan.md §4.
 
 import { Router } from './routing.js'
+import { GRID, CELL } from './config.js'
+import { cellToWorld } from './cityGen.js'
+import { RUBBLE, SLIDE, BRIDGE, TREE, POLE } from './roadState.js'
 
 /** Seconds from the call to rolling out of the station: NFPA 1710 (80 s for fire calls, 60 s for medical); a boat has to be launched. */
-export const TURNOUT = { engine: 80, squad: 80, ambulance: 60, boat: 300 }
+export const TURNOUT = { engine: 80, squad: 80, ambulance: 60, boat: 300, crew: 300 }
 /** How each kind of unit gets about. */
-const MODE = { engine: 'road', squad: 'road', ambulance: 'road', boat: 'boat' }
+const MODE = { engine: 'road', squad: 'road', ambulance: 'road', boat: 'boat', crew: 'road' }
 /** People a unit carries: critically injured patients in an ambulance, evacuees in a rescue boat (verify). */
 export const CARRY = { ambulance: 2, boat: 4 }
 /** Seconds to load and to hand over at the far end. */
 export const LOAD = { ambulance: 300, boat: 240 }
 export const HANDOVER = { ambulance: 600, boat: 180 }
 /** The kinds of unit that can work an incident of each kind (the player can send any of them, needed or not). */
-export const KIND_TYPES = { fire: ['engine'], rescue: ['squad', 'engine'], casualty: ['ambulance'], flood: ['boat'] }
+export const KIND_TYPES = { fire: ['engine'], rescue: ['squad', 'engine'], casualty: ['ambulance'], flood: ['boat'], road: ['crew'] }
+
+/**
+ * Hours a road crew (a loader and a chainsaw team) takes to open a closed road
+ * cell (10 m), by what closed it. Through rubble and landslide debris it pushes
+ * one lane open and the street stays narrowed; a fallen tree or pole is cut up
+ * and cleared away. A fallen bridge can't be cleared. First estimates (verify):
+ * Japan opened one lane on its coastal routes from the day after the 2011
+ * quake; typhoon clearing crews report a few fallen trees a day each.
+ */
+export const CLEAR_HOURS = { [TREE]: 4, [POLE]: 4, [RUBBLE]: 8, [SLIDE]: 12 }
+/** The most closed cells one clearing job takes on: a longer blockage is split into jobs this long. */
+export const SECTION_CELLS = 6
+/** Cleared rubble or slide pushed to one side: the share of the carriageway it still covers (one lane left). */
+const PUSHED_ASIDE = 0.4
+
+/** Hours to open cell k, or 0 if a crew can't (a bridge, or open already). */
+export function clearHours(closed) {
+  if (!closed || closed & BRIDGE) return 0
+  let h = 0
+  for (const bit of [RUBBLE, SLIDE, TREE, POLE]) if (closed & bit) h = Math.max(h, CLEAR_HOURS[bit])
+  return h
+}
 
 /**
  * The city's own fleet, by what it has to keep it (real vehicles; rough figures
@@ -57,10 +82,11 @@ const stationArea = (b) => b.area ?? b.w * b.d * 100 * (b.floors ?? 1)
  * size of the station (one, a second over 600 m² of floor, a third over
  * 1,200 m², up to the city's limit; its headquarters, the largest, keeps at
  * least two where it can), rescue trucks at the largest stations, ambulances
- * by hospital beds, and the government's ambulances at the city hall.
+ * by hospital beds, the government's ambulances at the city hall, and a
+ * road-clearing crew at every station.
  * types: the vehicle types the run uses (a typhoon has no rescue trucks or ambulances of its own).
  */
-export function fleetFor(city, types = ['engine', 'squad', 'ambulance']) {
+export function fleetFor(city, types = ['engine', 'squad', 'ambulance', 'crew']) {
   const F = FLEET[city.type] ?? FLEET.metropolis
   const live = city.buildings.filter((b) => !b.removed)
   const stations = live.filter((b) => b.type === 'fire').sort((a, b) => stationArea(b) - stationArea(a))
@@ -71,6 +97,7 @@ export function fleetFor(city, types = ['engine', 'squad', 'ambulance']) {
     if (q === 0) n = Math.max(n, Math.min(2, F.stationMax))
     if (types.includes('engine')) for (let k = 0; k < n; k++) out.push([b, 'engine'])
     if (types.includes('squad') && q < F.squads) out.push([b, 'squad'])
+    if (types.includes('crew')) out.push([b, 'crew'])
   })
   if (types.includes('ambulance')) {
     for (const b of live) if (b.type === 'hospital') for (let k = 0; k < Math.max(1, Math.round((b.beds ?? 0) / BEDS_PER_AMBULANCE)); k++) out.push([b, 'ambulance'])
@@ -125,6 +152,11 @@ export class Operations {
     this.stats = { dispatched: 0, responses: [], unreached: 0, lost: 0, aid: 0 }
     this.log = [] // { t, text, level } for the game's feed
     this.orders = new Map() // incident key → { hold, urgent }: the player's orders, kept while the incident is open
+    // road clearing: closed cells grouped into jobs (sections) as they close
+    this.sectionOf = new Int32Array(GRID * GRID).fill(-1) // cell → section id, -1 if none
+    this.sections = [] // { id, key, cells: number[], done: hours worked on the cell being opened, b }
+    this.roadVersion = -1
+    this.stats.cleared = 0
   }
 
   /** A unit of `type` based at building `home` (a station or hospital; null for crews from outside, at the edge). */
@@ -195,6 +227,8 @@ export class Operations {
   update(t, incidents) {
     this.router.setTime(t)
     const ok = this.hooks.canOperate ? this.hooks.canOperate(t) : true
+    if (ok) this.clearRoads(t)
+    incidents = this.units.some((u) => u.type === 'crew') ? incidents.concat(this.roadIncidents(incidents)) : incidents
     // incidents: open the new, close the finished
     const seen = new Set()
     for (const x of incidents) {
@@ -212,7 +246,7 @@ export class Operations {
     for (const [key, inc] of this.incidents) {
       if (seen.has(key)) continue
       for (const u of [...inc.units]) this.release(u)
-      if (inc.first == null) this.stats.unreached++
+      if (inc.first == null && inc.kind !== 'road') this.stats.unreached++
       this.incidents.delete(key)
       this.orders.delete(key)
     }
@@ -291,8 +325,9 @@ export class Operations {
   fieldFor(type, b, state) {
     if (state === 'return') return this.router.fieldFrom(MODE[type], b)
     // to a job an engine or rescue crew may finish on foot over a closed street's rubble
-    // (an ambulance has to get to its patients: those carried out by hand are the simulation's)
-    return this.router.fieldTo(state === 'enroute' && MODE[type] === 'road' && !CARRY[type] ? 'crew' : MODE[type], b)
+    // (an ambulance has to get to its patients: those carried out by hand are the simulation's;
+    // a road crew's loader can't climb rubble: it clears its way from the open end)
+    return this.router.fieldTo(state === 'enroute' && MODE[type] === 'road' && !CARRY[type] && type !== 'crew' ? 'crew' : MODE[type], b)
   }
 
   /** Where unit u's vehicle stops on route R: the last cell before it would have to leave the open streets. */
@@ -369,7 +404,7 @@ export class Operations {
           }
           if (inc.first == null) {
             inc.first = at
-            this.stats.responses.push(at - inc.opened)
+            if (inc.kind !== 'road') this.stats.responses.push(at - inc.opened)
           }
           if (CARRY[u.type]) {
             const n = this.hooks.board ? this.hooks.board(u.type, inc.b, CARRY[u.type]) : 0
@@ -480,6 +515,121 @@ export class Operations {
     }
   }
 
+  // ------------------------------------------------------------ road clearing
+
+  /**
+   * The road-clearing jobs: every closed cell a crew can open belongs to one
+   * section of up to SECTION_CELLS neighbouring closed cells, made as the
+   * cells close and kept until they are open (so a crew's progress stays with
+   * its job). Most urgent: a section at a station's, hospital's or shelter's
+   * doors, then one near incidents with people waiting (more people, more
+   * urgent), then the rest. `incidents`: the simulation's list this step.
+   */
+  roadIncidents(incidents) {
+    const R = this.roads
+    if (R.version !== this.roadVersion) {
+      this.roadVersion = R.version
+      for (let k = 0; k < GRID * GRID; k++) if (clearHours(R.closed[k]) && this.sectionOf[k] < 0) this.addToSection(k)
+    }
+    const bases = new Set()
+    for (const u of this.units) if (u.home) bases.add(u.home)
+    for (const b of this.hooks.destinations?.('ambulance') ?? []) bases.add(b)
+    const near = (b, x, r) => x.x - r <= b.x + b.w - 1 && b.x - r <= x.x + x.w - 1 && x.y - r <= b.y + b.d - 1 && b.y - r <= x.y + x.d - 1
+    const out = []
+    for (const S of this.sections) {
+      if (!S.cells.length) continue
+      let p = 1
+      for (const b of bases) if (near(S.b, b, 2)) p += 20000
+      for (const x of incidents) if (near(S.b, x.b, 8)) p += 10 * Math.min(x.people ?? 0, 50) + (this.incidents.get(x.key)?.blocked ? 500 : 0)
+      out.push({ key: S.key, kind: 'road', b: S.b, people: 0, need: { crew: 1 }, priority: p, section: S })
+    }
+    return out
+  }
+
+  /** Closed cell k joins the section of a closed neighbour that has room, or starts a new one. */
+  addToSection(k) {
+    const i = k % GRID
+    const j = (k - i) / GRID
+    let S = null
+    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const ii = i + di
+      const jj = j + dj
+      if (ii < 0 || jj < 0 || ii >= GRID || jj >= GRID) continue
+      const s = this.sectionOf[jj * GRID + ii]
+      if (s >= 0 && this.sections[s].cells.length && this.sections[s].cells.length < SECTION_CELLS && !this.sections[s].started) {
+        S = this.sections[s]
+        break
+      }
+    }
+    if (!S) {
+      const id = this.sections.length
+      S = { id, key: `road:${id}`, cells: [], done: 0, started: false, b: { id: `road:${id}`, type: 'road', x: i, y: j, w: 1, d: 1, floors: 1, cx: cellToWorld(i), cz: cellToWorld(j) } }
+      this.sections.push(S)
+    }
+    S.cells.push(k)
+    this.sectionOf[k] = S.id
+    // the job's footprint: the box round its cells (crews pull up at its edge)
+    const b = S.b
+    const x0 = Math.min(b.x, i)
+    const y0 = Math.min(b.y, j)
+    b.w = Math.max(b.x + b.w - 1, i) - x0 + 1
+    b.d = Math.max(b.y + b.d - 1, j) - y0 + 1
+    b.x = x0
+    b.y = y0
+    b.cx = cellToWorld(x0) + ((b.w - 1) * CELL) / 2
+    b.cz = cellToWorld(y0) + ((b.d - 1) * CELL) / 2
+  }
+
+  /**
+   * Crews at work open their section a cell at a time, nearest the open
+   * street first: rubble and slide debris pushed aside to leave one lane, a
+   * tree or pole cleared away.
+   */
+  clearRoads(t) {
+    const dt = t - this.time
+    if (!(dt > 0)) return
+    const R = this.roads
+    for (const inc of this.incidents.values()) {
+      if (inc.kind !== 'road') continue
+      const S = inc.section
+      let rate = 0
+      for (const u of inc.units) if (u.state === 'onscene') rate += u.rate
+      if (!rate) continue
+      S.started = true
+      S.done += (dt / 3600) * rate
+      for (let guard = 0; guard < SECTION_CELLS && S.cells.length; guard++) {
+        // the cell to open next: one beside an open street, if any
+        S.cells = S.cells.filter((k) => clearHours(R.closed[k]))
+        if (!S.cells.length) break
+        const k = S.cells.find((c) => this.besideOpen(c)) ?? S.cells[0]
+        const h = clearHours(R.closed[k])
+        if (S.done < h) break
+        S.done -= h
+        const pushed = R.closed[k] & (RUBBLE | SLIDE)
+        R.clear(k, TREE | POLE)
+        if (pushed) R.openLane(k, PUSHED_ASIDE)
+        S.cells = S.cells.filter((c) => c !== k)
+        this.sectionOf[k] = -1
+        this.stats.cleared++
+      }
+    }
+  }
+
+  /** Is closed cell k next to an open street? */
+  besideOpen(k) {
+    const R = this.roads
+    const i = k % GRID
+    const j = (k - i) / GRID
+    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const ii = i + di
+      const jj = j + dj
+      if (ii < 0 || jj < 0 || ii >= GRID || jj >= GRID) continue
+      const n = jj * GRID + ii
+      if (R.road[n] && !R.closed[n]) return true
+    }
+    return false
+  }
+
   // ------------------------------------------------------- the player's orders
 
   /** Hold an incident (no more units sent by the dispatcher) or make it a priority: patch { hold, urgent }. */
@@ -552,7 +702,7 @@ export class Operations {
       .map((inc) => {
         const have = {}
         for (const u of inc.units) have[u.type] = (have[u.type] ?? 0) + 1
-        return { key: inc.key, kind: inc.kind, b: inc.b, people: inc.people ?? 0, opened: inc.opened, waiting: t - inc.opened, reached: inc.first != null, need: inc.need, have, priority: inc.priority, hold: !!inc.hold, urgent: !!inc.urgent, types: KIND_TYPES[inc.kind] ?? Object.keys(inc.need) }
+        return { key: inc.key, kind: inc.kind, b: inc.b, people: inc.people ?? 0, opened: inc.opened, waiting: t - inc.opened, reached: inc.first != null, need: inc.need, have, priority: inc.priority, hold: !!inc.hold, urgent: !!inc.urgent, types: KIND_TYPES[inc.kind] ?? Object.keys(inc.need), section: inc.section ?? null }
       })
       .sort((a, b) => b.urgent - a.urgent || b.priority - a.priority)
     const units = this.units.map((u) => ({ id: u.id, type: u.type, state: u.state, home: u.home, aid: u.aid, job: u.job?.key ?? null, target: u.target ?? null, eta: u.until > t && u.until < Infinity ? u.until - t : null, cell: u.route ? this.cellAt(u, t) : u.cell, load: u.load }))
@@ -565,6 +715,7 @@ export class Operations {
     const pct = (p) => (r.length ? r[Math.min(r.length - 1, Math.floor(p * r.length))] : null)
     let open = 0
     for (const inc of this.incidents.values()) if (inc.first == null) open++
-    return { dispatched: this.stats.dispatched, reached: r.length, median: pct(0.5), p90: pct(0.9), worst: r.length ? r[r.length - 1] : null, neverReached: this.stats.unreached + open, lost: this.stats.lost, aid: this.stats.aid }
+    for (const inc of this.incidents.values()) if (inc.first == null && inc.kind === 'road') open--
+    return { dispatched: this.stats.dispatched, reached: r.length, median: pct(0.5), p90: pct(0.9), worst: r.length ? r[r.length - 1] : null, neverReached: this.stats.unreached + open, lost: this.stats.lost, aid: this.stats.aid, cleared: this.stats.cleared }
   }
 }

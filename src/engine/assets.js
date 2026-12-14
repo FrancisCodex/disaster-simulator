@@ -104,12 +104,14 @@ const STEEL = [0.62, 0.64, 0.66]
 const BAR = [0.85, 0.85, 0.9] // the light bar's lenses (the beacons glow over it)
 const ORANGE = [0.95, 0.42, 0.08]
 const HULL = [0.28, 0.3, 0.33]
+const YELLOW = [0.95, 0.7, 0.06]
 
 /**
  * Emergency vehicles, x forward like the cars: 'engine' (a red fire engine
  * with a ladder on the roof), 'squad' (a heavy rescue truck), 'ambulance' (a
  * box ambulance, for when the detailed models aren't loaded) and 'boat' (an
- * inflatable rescue boat with an outboard). Colours are baked in.
+ * inflatable rescue boat with an outboard) and 'crew' (a yellow road-clearing
+ * truck with a dozer blade). Colours are baked in.
  */
 export function responderGeometry(type) {
   const parts = []
@@ -141,6 +143,14 @@ export function responderGeometry(type) {
     parts.push(paint(new THREE.BoxGeometry(5.4, 0.22, 2.14).translate(0.1, 1.2, 0), RED))
     parts.push(paint(new THREE.BoxGeometry(0.3, 0.12, 1.4).translate(1.6, 2.74, 0), BAR))
     parts.push(...wheels([1.85, -1.75], 0.4, 0.28, 1.78), ...lights(2.77, -2.62, 1.0, 1.0))
+  } else if (type === 'crew') {
+    parts.push(paint(profile([[1.6, 0.55], [3.3, 0.55], [3.32, 1.45], [3.15, 2.55], [1.6, 2.65]], 2.3), YELLOW))
+    parts.push(paint(profile([[3.17, 1.65], [3.03, 2.45], [2.3, 2.5], [2.3, 1.65]], 2.34, 0.02), GLASS))
+    parts.push(paint(new THREE.BoxGeometry(4.0, 1.0, 2.3).translate(-0.6, 1.5, 0), YELLOW)) // tipper body
+    parts.push(paint(new THREE.BoxGeometry(0.25, 0.9, 2.8).rotateZ(-0.2).translate(3.85, 0.7, 0), STEEL)) // blade
+    parts.push(paint(new THREE.BoxGeometry(0.3, 0.12, 1.4).translate(2.5, 2.71, 0), [1, 0.6, 0.1]))
+    parts.push(paint(new THREE.BoxGeometry(6.6, 0.25, 1.0).translate(0, 0.55, 0), TRIM))
+    parts.push(...wheels([2.4, -1.6, -2.6], 0.48, 0.32, 2.0), ...lights(3.32, -2.62, 0.9, 1.15))
   } else {
     // inflatable rescue boat: two tubes, a hard hull, a console and an outboard
     for (const z of [-0.75, 0.75]) {
@@ -156,9 +166,9 @@ export function responderGeometry(type) {
   return g
 }
 
-export const RESPONDER_LENGTH = { engine: 8.3, squad: 7.2, ambulance: 5.5, boat: 4.2 }
+export const RESPONDER_LENGTH = { engine: 8.3, squad: 7.2, ambulance: 5.5, boat: 4.2, crew: 7.0 }
 /** Where the beacons sit on each responder (height, how far forward). */
-export const BEACON = { engine: [3.35, 3.2], squad: [3.1, 2.7], ambulance: [3.0, 1.6], boat: [1.45, 0.2] }
+export const BEACON = { engine: [3.35, 3.2], squad: [3.1, 2.7], ambulance: [3.0, 1.6], boat: [1.45, 0.2], crew: [2.9, 2.5] }
 
 /** Per-instance opacity (attribute aFade, 0..1) so cars can fade in and out instead of shrinking. */
 export function addInstanceFade(m, sh) {

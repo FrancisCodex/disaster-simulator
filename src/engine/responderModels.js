@@ -6,7 +6,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 
 const BASE = './models/responders/'
-export const RESPONDER_TYPES = ['engine', 'squad', 'ambulance', 'boat']
+export const RESPONDER_TYPES = ['engine', 'squad', 'ambulance', 'boat', 'crew']
 
 function bake(scene) {
   const parts = []

@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import { fmtPeople } from '../engine/math.js'
 
-const UNIT_LABEL = { engine: 'Engine', squad: 'Rescue truck', ambulance: 'Ambulance', boat: 'Rescue boat' }
-const UNIT_ICON = { engine: '🚒', squad: '🛻', ambulance: '🚑', boat: '🚤' }
+const UNIT_LABEL = { engine: 'Engine', squad: 'Rescue truck', ambulance: 'Ambulance', boat: 'Rescue boat', crew: 'Road crew' }
+const UNIT_ICON = { engine: '🚒', squad: '🛻', ambulance: '🚑', boat: '🚤', crew: '🚜' }
 const KIND = {
   fire: { icon: '🔥', label: 'Fire' },
   rescue: { icon: '🧱', label: 'People trapped' },
   casualty: { icon: '🩹', label: 'Casualties' },
   flood: { icon: '🌊', label: 'Stranded by water' },
+  road: { icon: '🚧', label: 'Blocked' },
 }
 const STATE = {
   idle: 'At base',
@@ -46,6 +47,8 @@ export default function OpsPanel({ s, game, onClose }) {
   const ops = s.sim.ops
   if (!ops) return null
   const live = s.phase === 'sim'
+  const roads = ops.incidents.filter((i) => i.kind === 'road')
+  const calls = ops.incidents.filter((i) => i.kind !== 'road')
   const busy = ops.units.filter((u) => !['idle', 'lost', 'outside'].includes(u.state)).length
   const free = ops.units.filter((u) => u.state === 'idle').length
   const picked = pick != null ? ops.units.find((u) => u.id === pick) : null
@@ -65,7 +68,8 @@ export default function OpsPanel({ s, game, onClose }) {
         )}
       </div>
       <div className="mb-2 text-[11px] text-slate-400">
-        {busy} out · {free} at base · {ops.incidents.length} open incident{ops.incidents.length === 1 ? '' : 's'}
+        {busy} out · {free} at base · {calls.length} open incident{calls.length === 1 ? '' : 's'}
+        {roads.length > 0 && ` · ${roads.length} blocked road${roads.length === 1 ? '' : 's'}`}
       </div>
       {picked && (
         <div className="mb-2 flex items-center gap-2 rounded-md bg-sky-500/15 px-2 py-1.5 text-[12px] text-sky-100 ring-1 ring-sky-400/50">
@@ -78,12 +82,13 @@ export default function OpsPanel({ s, game, onClose }) {
         </div>
       )}
       <div className="mb-2 flex gap-1">
-        {tabBtn('incidents', `Incidents (${ops.incidents.length})`)}
+        {tabBtn('incidents', `Incidents (${calls.length})`)}
+        {roads.length > 0 && tabBtn('roads', `Roads (${roads.length})`)}
         {tabBtn('units', `Units (${ops.units.length})`)}
       </div>
-      {tab === 'incidents' ? (
+      {tab === 'incidents' || tab === 'roads' ? (
         <Incidents
-          ops={ops}
+          list={tab === 'roads' ? roads : calls}
           game={game}
           live={live}
           picked={picked}
@@ -98,7 +103,7 @@ export default function OpsPanel({ s, game, onClose }) {
           live={live}
           onPick={(id) => {
             setPick(id)
-            setTab('incidents')
+            setTab(ops.units.find((u) => u.id === id)?.type === 'crew' ? 'roads' : 'incidents')
           }}
         />
       )}
@@ -106,12 +111,12 @@ export default function OpsPanel({ s, game, onClose }) {
   )
 }
 
-function Incidents({ ops, game, live, picked, onSent }) {
-  if (!ops.incidents.length) return <div className="text-[12px] text-slate-400">No open incidents.</div>
+function Incidents({ list, game, live, picked, onSent }) {
+  if (!list.length) return <div className="text-[12px] text-slate-400">Nothing open.</div>
   const chip = (on, tone) => `rounded px-1.5 py-0.5 text-[10px] ${on ? tone : 'bg-slate-700/60 text-slate-300 hover:bg-slate-600/70'}`
   return (
     <ul className="space-y-1">
-      {ops.incidents.map((i) => {
+      {list.map((i) => {
         const k = KIND[i.kind] ?? { icon: '❗', label: i.kind }
         const canTake = picked && i.types.includes(picked.type)
         return (
@@ -119,7 +124,7 @@ function Incidents({ ops, game, live, picked, onSent }) {
             <button
               onClick={() => {
                 game.lookAt(i.x, i.z)
-                game.select(i.bid)
+                if (i.bid != null) game.select(i.bid)
               }}
               className="w-full rounded-md px-2 pt-1.5 pb-1 text-left hover:bg-slate-700/70"
             >
@@ -127,10 +132,10 @@ function Incidents({ ops, game, live, picked, onSent }) {
                 <span className="truncate text-slate-100">
                   {k.icon} {k.label} · {i.name}
                 </span>
-                <span className="font-mono whitespace-nowrap text-slate-300">{fmtPeople(i.people)}</span>
+                <span className="font-mono whitespace-nowrap text-slate-300">{i.kind === 'road' ? `${Math.ceil(i.workHours)} h work` : fmtPeople(i.people)}</span>
               </div>
               <div className="flex items-baseline justify-between gap-2 text-[11px]">
-                <span className={i.reached ? 'text-emerald-300' : 'text-orange-300'}>{i.reached ? `help there · open ${dur(i.waiting)}` : `waiting ${dur(i.waiting)}`}</span>
+                <span className={i.reached ? 'text-emerald-300' : 'text-orange-300'}>{i.kind === 'road' ? (i.reached ? 'crew clearing it' : `closed ${dur(i.waiting)}`) : i.reached ? `help there · open ${dur(i.waiting)}` : `waiting ${dur(i.waiting)}`}</span>
                 <span className="whitespace-nowrap text-slate-400">
                   {Object.entries(i.need)
                     .filter(([, n]) => n > 0)

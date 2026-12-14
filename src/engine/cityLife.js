@@ -45,9 +45,9 @@ const _a = new THREE.Vector3()
 const HALF = (GRID * CELL) / 2
 const LANE = 1.4 // lane centre on a two-way street (2.8 m lanes between the kerbs)
 const WALK = 4.1 // sidewalk path offset from the road centre line
-const RESPONDERS = ['engine', 'squad', 'ambulance', 'boat']
+const RESPONDERS = ['engine', 'squad', 'ambulance', 'boat', 'crew']
 /** Beacon colours: a pair flashing in turn. */
-const BEACON_COL = { engine: [[3, 0.25, 0.15], [2.6, 2.5, 2.3]], squad: [[3, 0.25, 0.15], [2.6, 2.5, 2.3]], ambulance: [[3, 0.25, 0.15], [0.35, 0.8, 3]], boat: [[0.35, 0.8, 3], [0.35, 0.8, 3]] }
+const BEACON_COL = { engine: [[3, 0.25, 0.15], [2.6, 2.5, 2.3]], squad: [[3, 0.25, 0.15], [2.6, 2.5, 2.3]], ambulance: [[3, 0.25, 0.15], [0.35, 0.8, 3]], boat: [[0.35, 0.8, 3], [0.35, 0.8, 3]], crew: [[3, 1.4, 0.1], [3, 1.4, 0.1]] }
 /** A parked unit's centre from the middle of the street (m): at the kerb, half on the sidewalk, clear of the traffic lane. */
 const PARK_OFF = 3.6
 /** Ordinary cars this close (m) to an emergency vehicle on the move pull over and stop. */
@@ -1691,7 +1691,8 @@ export class CityLife {
         continue
       }
       const R = u.route
-      const lights = u.state !== 'return' && u.state !== 'idle'
+      // a road crew's amber lights are on while it works, not for right of way on the way there
+      const lights = u.state !== 'return' && u.state !== 'idle' && !(u.type === 'crew' && u.state === 'enroute')
       if (!V) {
         // not on the map yet: it comes out of its base (or in from the edge of the district) when the simulation sends it
         if (u.state === 'idle' || !R || R.cells.length < 2) {

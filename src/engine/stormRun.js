@@ -445,7 +445,7 @@ export class StormRun {
       },
     }))
     // the stations' engines (FLEET), and their flood-rescue boats
-    for (const [b] of fleetFor(this.city, ['engine'])) ops.addUnit('engine', b)
+    for (const [b, type] of fleetFor(this.city, ['engine', 'crew'])) ops.addUnit(type, b)
     for (const b of this.city.buildings) {
       if (b.type !== 'fire' || b.removed) continue
       for (let q = 0; q < STATION_BOATS; q++) ops.addUnit('boat', b)

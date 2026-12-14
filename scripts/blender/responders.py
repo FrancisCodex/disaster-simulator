@@ -1,5 +1,5 @@
 # Builds the emergency vehicles (fire engine, rescue truck, ambulance, rescue
-# boat) in Blender and exports each as a .glb into public/models/responders/.
+# boat, road-clearing truck) in Blender and exports each as a .glb into public/models/responders/.
 # Low-poly, flat colours from materials (the game bakes them into vertex
 # colours), x forward, up up, the ground at 0, centred on the wheelbase.
 #
@@ -35,6 +35,7 @@ PALETTE = {
     'lens_blue': (0.03, 0.12, 0.9),
     'lens_white': (0.95, 0.95, 1.0),
     'yellow': (0.95, 0.72, 0.05),
+    'yellow_dark': (0.55, 0.38, 0.02),
     'orange': (0.92, 0.25, 0.02),
     'hull': (0.12, 0.13, 0.15),
     'grey': (0.22, 0.23, 0.25),
@@ -173,7 +174,7 @@ class Model:
 
 
 # ====================================================================== vehicles
-def cab(M, front, back, half, roof, body='red', door_lines=True):
+def cab(M, front, back, half, roof, body='red', door_lines=True, seam='red_dark'):
     """A forward-control truck cab: flat front, big windscreen, doors, grille and bumper."""
     w = half * 2
     M.prism([(back, 0.55), (front, 0.55), (front + 0.02, 1.45), (front - 0.12, roof - 0.15), (front - 0.3, roof), (back, roof)], w, body, bevel=0.04)
@@ -187,7 +188,7 @@ def cab(M, front, back, half, roof, body='red', door_lines=True):
         M.box((0.95, 0.03, 0.62), (front - 0.75, s * (half + 0.005), roof - 0.5), 'glass')
         M.box((0.62, 0.03, 0.6), (back + 0.42, s * (half + 0.005), roof - 0.5), 'glass')
         if door_lines:
-            M.box((0.03, 0.025, 1.2), (front - 1.3, s * (half + 0.01), 1.35), 'red_dark')
+            M.box((0.03, 0.025, 1.2), (front - 1.3, s * (half + 0.01), 1.35), seam)
         M.box((0.22, 0.03, 0.05), (front - 0.9, s * (half + 0.015), 1.45), 'chrome')  # handle
         M.box((0.5, 0.2, 0.06), (front - 0.6, s * (half - 0.02), 0.45), 'steel')  # step
     # grille, bumper, lights
@@ -368,7 +369,54 @@ def rescue_boat():
     return M
 
 
-VEHICLES = {'engine': fire_engine, 'squad': rescue_truck, 'ambulance': ambulance, 'boat': rescue_boat}
+def road_crew():
+    """The public-works truck a road crew clears streets with: a yellow tipper with a dozer blade on the front, amber beacons."""
+    M = Model('rv_crew')
+    half = 1.18
+    front, cab_back = 3.2, 1.45
+    roof = 2.65
+    cab(M, front, cab_back, half, roof, body='yellow', seam='yellow_dark')
+    M.lightbar(front - 0.5, roof + 0.03, 1.6, ['amber', 'lens_white', 'amber'])
+    # the blade on its push frame, angled forward, with a hazard stripe along the top
+    for s in (-1, 1):
+        M.box((0.75, 0.1, 0.12), (front + 0.42, s * 0.75, 0.6), 'grey')
+    tilt = Matrix.Rotation(-0.22, 3, 'Y')  # the top leans back toward the cab
+    bx, bz = front + 0.85, 0.62
+
+    def on_blade(dx, dz):
+        v = tilt @ Vector((dx, 0, dz))
+        return (bx + v.x, 0, bz + v.z)
+
+    M.box((0.14, 2.8, 0.85), (bx, 0, bz), 'steel', rot=tilt, bevel=0.02)
+    M.box((0.04, 2.82, 0.14), on_blade(0.08, 0.33), 'yellow', rot=tilt)  # hazard stripe along the top
+    M.box((0.1, 2.84, 0.06), on_blade(0.03, -0.43), 'black', rot=tilt)  # cutting edge
+    # tipper body: sides with ribs, a headboard over the cab
+    x0, x1 = -3.0, 1.3
+    M.box((x1 - x0, 2.36, 0.12), ((x0 + x1) / 2, 0, 1.12), 'grey')  # floor
+    for s in (-1, 1):
+        M.box((x1 - x0, 0.08, 0.9), ((x0 + x1) / 2, s * 1.14, 1.6), 'yellow', bevel=0.02)
+        for x in (-2.4, -1.4, -0.4, 0.6):
+            M.box((0.08, 0.05, 0.9), (x, s * 1.2, 1.6), 'yellow_dark')
+    M.box((0.1, 2.36, 0.9), (x0 + 0.05, 0, 1.6), 'yellow', bevel=0.02)  # tailgate
+    M.box((0.12, 2.36, 1.55), (x1 + 0.03, 0, 1.92), 'yellow', bevel=0.02)  # headboard
+    M.box((0.55, 2.3, 0.08), (x1 + 0.3, 0, 2.68), 'yellow_dark')  # its lip over the cab
+    # a load of rubble in the bed, and the crew's chainsaw box
+    M.prism([(x0 + 0.2, 1.2), (x1 - 0.2, 1.2), (x1 - 0.4, 1.75), (-0.6, 1.95), (x0 + 0.4, 1.7)], 2.1, 'grey')
+    M.box((0.5, 0.35, 0.3), (0.95, -0.98, 1.45), 'orange', bevel=0.03)
+    # rear: hazard chevrons, tail lights, mudguards
+    for q in range(5):
+        M.box((0.03, 0.22, 0.22), (x0 - 0.02, -0.9 + q * 0.45, 1.35), 'black' if q % 2 else 'yellow', rot=Matrix.Rotation(0.6, 3, 'X'))
+    for s in (-1, 1):
+        M.box((0.05, 0.22, 0.3), (x0 - 0.03, s * 0.95, 0.95), 'tail', bevel=0.02)
+        M.box((1.1, 0.35, 0.06), (-2.1, s * 0.98, 1.1), 'black')
+    M.box((6.6, 1.0, 0.26), (-0.1, 0, 0.62), 'black')  # chassis
+    M.axle(2.4, 0.48, 0.32, 2.0)
+    M.axle(-1.6, 0.48, 0.3, 2.0, dual=True)
+    M.axle(-2.6, 0.48, 0.3, 2.0, dual=True)
+    return M
+
+
+VEHICLES = {'engine': fire_engine, 'squad': rescue_truck, 'ambulance': ambulance, 'boat': rescue_boat, 'crew': road_crew}
 
 
 def export(obj, name):

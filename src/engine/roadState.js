@@ -113,6 +113,21 @@ export class RoadState {
   }
 
   /**
+   * A crew has pushed what closes cell k to one side: one lane open, the
+   * debris still covering `cover` of the carriageway (the cell is narrowed).
+   */
+  openLane(k, cover) {
+    const bits = this.closed[k] & ~BRIDGE
+    if (!bits) return false
+    this.closed[k] &= BRIDGE
+    this.narrow[k] |= bits
+    this.cover[k] = Math.min(this.cover[k], cover)
+    if (this.side[k] < 0) this.side[k] = 0
+    this.version++
+    return true
+  }
+
+  /**
    * Walls and debris from collapsed building b spill into the streets around
    * it, as far as REACH × its height from its walls, thinning out past its
    * corners. A street beside it is narrowed or closed by how much of the
